@@ -38,3 +38,17 @@ struct LiveBadge: View {
         Image(systemName: isLive ? "wifi" : "clock.arrow.circlepath").font(.system(size: 9)).accessibilityLabel(isLive ? "live" : "saved")
     }
 }
+
+/// Says once for a whole train whether its times are BART's predictions or only the schedule.
+struct LiveLabel: View {
+    let isPredicted: Bool
+    @EnvironmentObject var appState: AppState
+    
+    var body: some View {
+        let isLive = self.isPredicted && self.appState.realtimeSource == .live
+        HStack(spacing: 4) {
+            Image(systemName: isLive ? "wifi" : self.isPredicted ? "clock.arrow.circlepath" : "calendar").imageScale(.small)
+            Text(isLive ? "live" : self.isPredicted ? "saved" : "scheduled")
+        }.font(isLive ? .caption.bold() : .caption).lineLimit(1).fixedSize().opacity(isLive ? 1 : 0.7).accessibilityElement(children: .ignore).accessibilityLabel(isLive ? "live times" : self.isPredicted ? "saved times" : "scheduled times")
+    }
+}

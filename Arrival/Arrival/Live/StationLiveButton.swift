@@ -30,6 +30,7 @@ struct StationLiveButton: View {
                     if (self.isOn) {
                         await self.updates.endStation()
                     } else {
+                        Usage.count(.liveStation)
                         await self.appState.startStationActivity()
                     }
                 }

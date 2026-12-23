@@ -13,7 +13,18 @@ import CoreLocation
 import Network
 @MainActor
 public class AppState: ObservableObject {
-    @Published var arrivals: [Arrival] = []
+    @Published var arrivals: [Arrival] = [] {
+        didSet {
+            if (!self.arrivals.isEmpty), let launch = self.launch {
+                self.launch = nil
+                Usage.launched(in: -launch.timeIntervalSinceNow)
+            }
+            // Nothing should push trains out of the way
+            if (!self.arrivals.isEmpty && self.scheduleUpdateStyle == .large) {
+                self.scheduleUpdateStyle = .floating
+            }
+        }
+    }
     @Published var realtimeStopTimes: [String: StopTimeUpdate] = [:]
     /// nil until BART has been asked once
     @Published var realtimeSource: RealtimeSource? = nil
@@ -22,7 +33,18 @@ public class AppState: ObservableObject {
     @Published var toStationChooser = false
     @Published var timeChooser = false
     @Published var settingsModal = false
-    @Published var arrivalToDisplay: Arrival? = nil
+    @Published var arrivalToDisplay: Arrival? = nil {
+        didSet {
+            switch self.arrivalToDisplay?.type {
+            case .train:
+                Usage.count(.train)
+            case .tripPlan:
+                Usage.count(.trip)
+            case nil:
+                return
+            }
+        }
+    }
     
     @Published var trainTimeDisplayMode: TimeDisplayType = .timeTill
     @Published var tripDepartTimeDisplayMode: TimeDisplayType = .etd
@@ -33,7 +55,7 @@ public class AppState: ObservableObject {
     @Published var timeConfig = TripTime(type: .now)
     @Published var scheduleUpdate: ScheduleUpdate = .loading
     @Published var scheduleSummary: ScheduleSummary? = nil
-    /// Chosen when an update starts, so it doesn't change partway.
+    /// Large only while there are no trains to show. Chosen when an update starts, and gets small once there are trains.
     @Published var scheduleUpdateStyle: ScheduleUpdateBanner.Style = .large
     
     @Published var fromStation: Stop? = nil
@@ -63,6 +85,31 @@ public class AppState: ObservableObject {
     @Published var locationAccess: LocationAccess
     /// Whether the last try at finding the location didn't work
     @Published private var locationFailed = false
+    /// How the app is set up, to count.
+    var usageSettings: [String] {
+        let defaults = UserDefaults.standard
+        let isOn = {(key: String) in defaults.object(forKey: key) as? Bool ?? true }
+        let location: String
+        switch self.locationAccess {
+        case .notAsked:
+            location = "unasked"
+        case .denied:
+            location = "off"
+        case .allowed:
+            location = "on"
+        }
+        let application = UIApplication.shared
+        let switches = [
+            ("travel.time", isOn("displayNavigationTime")),
+            ("trip.location", isOn(TripLocator.key)),
+            ("siri", isOn(SiriSharing.key)),
+            ("live.activities", LiveUpdates.shared.isAvailable),
+            ("dark", UITraitCollection.current.userInterfaceStyle == .dark),
+            ("large.text", application.preferredContentSizeCategory.isAccessibilityCategory),
+            ("voiceover", UIAccessibility.isVoiceOverRunning)
+        ]
+        return ["location.\(location)"] + switches.map({ "\($0.0).\($0.1 ? "on" : "off")" })
+    }
     /// Whether the from station follows the closest one. Choosing a different station yourself ends that.
     private var followClosestStation = true
     private let locationService = LocationService()
@@ -72,6 +119,10 @@ public class AppState: ObservableObject {
     var lastServerFetch: Date = Date(timeIntervalSince1970: 0)
     
     private var timer: Timer? = nil
+    /// Until the first trains are on screen. Nil when that waits for someone to do something first.
+    private var launch: Date? = .now
+    /// The trip that nothing was found for last, to count that only once.
+    private var impossibleTrip: String? = nil
     
     private func handleRTUpdates(_ latest: RealtimeState) {
         withAnimation {
@@ -119,6 +170,9 @@ public class AppState: ObservableObject {
         ArrivalDataManager.shared.rtSourceHandler = {[weak self] source in
             guard self?.realtimeSource != source else {
                 return
+            }
+            if case .unavailable = source {
+                Usage.fail(.realtime, "unavailable")
             }
             withAnimation {
                 self?.realtimeSource = source
@@ -198,9 +252,9 @@ public class AppState: ObservableObject {
         guard !self.scheduleUpdate.isWorking else {
             return
         }
-        // Large the first time, before a schedule has been downloaded, or when there are no trains to cover up
+        // Large when there are no trains to cover up, because they need the schedule first
         let isFirstDownload = self.scheduleSummary?.status.current.name == nil
-        self.scheduleUpdateStyle = isFirstDownload || (self.arrivals.isEmpty && !self.isLoadingArrivals) ? .large : .floating
+        self.scheduleUpdateStyle = self.arrivals.isEmpty && (isFirstDownload || !self.isLoadingArrivals) ? .large : .floating
         // Stages arrive through a stream so they are shown in order
         let (stages, continuation) = AsyncStream.makeStream(of: GTFSUpdateStage.self, bufferingPolicy: .unbounded)
         let display = Task {
@@ -215,6 +269,7 @@ public class AppState: ObservableObject {
             result = .success(try await ArrivalDataManager.shared.checkForUpdates(force: force, onStage: { continuation.yield($0) }))
         } catch {
             print("error updating schedule", error)
+            Usage.fail(.schedule, error)
             result = .failure(error)
         }
         continuation.finish()
@@ -279,6 +334,9 @@ public class AppState: ObservableObject {
             return
         } catch {
             print("error getting alerts", error)
+            if (!self.alertsFailed) {
+                Usage.fail(.alerts, error)
+            }
             if (self.alerts == nil) {
                 self.alerts = await ArrivalDataManager.shared.rt.savedAlerts()
                 self.hasUnseenAlerts = self.seenAlerts.hasUnseen(in: self.alerts ?? [])
@@ -384,6 +442,11 @@ public class AppState: ObservableObject {
                 // Something else was chosen while this was being worked out
                 return
             }
+            let trip = "\(fromStation.stopId)-\(toStation.stopId)"
+            if (res.isEmpty && self.impossibleTrip != trip) {
+                Usage.fail(.noWay)
+            }
+            self.impossibleTrip = res.isEmpty ? trip : nil
             withAnimation {
                 self.arrivals = res
             }
@@ -439,6 +502,7 @@ public class AppState: ObservableObject {
         })
     }
     func chooseDirection(_ direction: TrainDirection?) {
+        Usage.count(.direction)
         self.suggestDirectionNext = false
         self.directionFilter = direction
         self.turnStationActivity()
@@ -485,6 +549,7 @@ public class AppState: ObservableObject {
         guard let from = self.fromStation, let to = self.toStation else {
             return
         }
+        Usage.searched(from: from.stopId, to: to.stopId, leaving: self.timeConfig.type == .now ? .now : self.timeConfig.time)
         await SuggestionService.shared.logDestination(from: from.stopId, to: to.stopId)
     }
     /// Whether someone has to allow the location or choose a station before there are trains to show.
@@ -496,6 +561,7 @@ public class AppState: ObservableObject {
     }
     /// Called when someone wants to use their location. Asks for permission if that hasn't been done yet.
     func useLocation() {
+        self.launch = nil
         if (self.locationAccess == .notAsked) {
             self.locationService.askPermission()
         } else {
@@ -677,6 +743,8 @@ public class AppState: ObservableObject {
     }
     /// Called when someone chooses the from station.
     func updateFromStation(_ station: Stop) async {
+        Usage.count(.station)
+        self.launch = nil
         if (self.toStation == nil) {
             SiriSharing.looked(at: station)
         }
@@ -714,6 +782,7 @@ public class AppState: ObservableObject {
         self.arrivals = []
         self.lastServerFetch = .distantPast
         if let from = self.fromStation, let to = station {
+            Usage.count(.destination)
             SiriSharing.planned(from: from, to: to)
         }
         self.toStation = station
@@ -726,6 +795,7 @@ public class AppState: ObservableObject {
         await self.updateStationSuggestions()
     }
     func setTripTime(_ time: TripTime) async {
+        Usage.count(.time)
         self.timeConfig = time
         self.turnStationActivity()
         self.arrivals = []

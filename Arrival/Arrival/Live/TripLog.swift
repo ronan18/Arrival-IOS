@@ -7,14 +7,28 @@ import Foundation
 
 /// Writes down what trip mode saw and did, to find out why when it gets something wrong underground.
 ///
-/// It only leaves this device if someone shares it. It says how far the closest station was, but not where someone was.
+/// Only in builds from Xcode, which is also how to get it off the device. It says how far the closest station was, but not where someone was.
 enum TripLog {
     static let file = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Arrival Trip Log.txt")
     private static let queue = DispatchQueue(label: "TripLog", qos: .utility)
     /// Enough for a few dozen rides.
     private static let limit = 400_000
     
-    static func add(_ text: String) {
+    #if !DEBUG
+    /// Earlier versions wrote one here too.
+    private static let removeOld: Void = {
+        try? FileManager.default.removeItem(at: file)
+    }()
+    #endif
+    
+    static func add(_ text: @autoclosure () -> String) {
+        #if DEBUG
+        self.write(text())
+        #else
+        _ = self.removeOld
+        #endif
+    }
+    private static func write(_ text: String) {
         let now = Date.now
         self.queue.async {
             let line = Data("\(self.stamp.string(from: now)) \(text)\n".utf8)
@@ -42,15 +56,6 @@ enum TripLog {
         let newer = data.suffix(self.limit / 2)
         let start = newer.firstIndex(of: UInt8(ascii: "\n")).map({ newer.index(after: $0) }) ?? newer.startIndex
         try? Data(newer[start...]).write(to: self.file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-    }
-    static func clear() {
-        self.queue.sync {
-            try? FileManager.default.removeItem(at: self.file)
-        }
-    }
-    /// Waits for what is still being written.
-    static var isEmpty: Bool {
-        return self.queue.sync { !FileManager.default.fileExists(atPath: self.file.path) }
     }
     private static let stamp: DateFormatter = {
         let formatter = DateFormatter()

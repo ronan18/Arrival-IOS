@@ -201,6 +201,7 @@ final class LiveUpdates: ObservableObject {
             return true
         } catch {
             print("error starting live activity", error)
+            Usage.fail(.activity, error)
             return false
         }
     }
@@ -248,6 +249,9 @@ final class LiveUpdates: ObservableObject {
                 return true
             } catch {
                 print("error asking for live updates", error)
+                if (attempt == 3) {
+                    Usage.fail(.liveServer, error)
+                }
                 guard (try? await Task.sleep(nanoseconds: UInt64(5 << attempt) * 1_000_000_000)) != nil else {
                     return false
                 }

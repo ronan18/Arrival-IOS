@@ -62,6 +62,7 @@ struct TripStatusIntent: AppIntent {
     
     @MainActor
     func perform() async throws -> some ReturnsValue<CurrentTripEntity> & ProvidesDialog {
+        Usage.count(.siriStatus)
         guard let (plan, status) = await ActiveTrip.shared.latest() else {
             throw SiriError.noTrip
         }
@@ -87,6 +88,7 @@ struct StartTripIntent: AppIntent {
     
     @MainActor
     func perform() async throws -> some ProvidesDialog {
+        Usage.count(.siriStart)
         async let realtime: Void = ArrivalDataManager.shared.prepareRealtime()
         let start = try await StationFinder.start(self.start, asking: self.$start)
         let end = try self.destination.stop()
@@ -115,6 +117,7 @@ struct EndTripIntent: AppIntent {
     
     @MainActor
     func perform() async throws -> some ProvidesDialog {
+        Usage.count(.siriEnd)
         guard let plan = ActiveTrip.shared.plan else {
             throw SiriError.noTrip
         }

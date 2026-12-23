@@ -10,6 +10,8 @@ import SwiftUI
 public struct ArrivalHeader: View {
     @EnvironmentObject var appState: AppState
     @State var presentAlerts = false
+    /// Also behind the top of the trip screen.
+    static let background = LinearGradient(gradient: Gradient(colors: [Color("ArrivalBlue"), Color("ArrivalBlue"), Color("arrivalBlueBGDark")]), startPoint: .topLeading, endPoint: .bottomTrailing)
 
     public var body: some View {
         HStack {
@@ -24,6 +26,7 @@ public struct ArrivalHeader: View {
                 StationLiveButton().environmentObject(self.appState)
             }
             Button(action: {
+                Usage.count(.alerts)
                 self.presentAlerts = true
             }) {
                 
@@ -32,13 +35,14 @@ public struct ArrivalHeader: View {
                 BARTAlertsScreen().environmentObject(self.appState)
             }
             Button(action: {
+                Usage.count(.settings)
                 self.appState.settingsModal = true
             }) {
                 Image(systemName: "gear")
             }.accessibilityLabel("Settings").sheet(isPresented: self.$appState.settingsModal) {
                 SettingsScreen().environmentObject(self.appState)
             }
-        }.foregroundColor(.white).padding().background(LinearGradient(gradient: Gradient(colors: [Color("ArrivalBlue"),Color("ArrivalBlue"), Color("arrivalBlueBGDark")]), startPoint: .topLeading, endPoint: .bottomTrailing))
+        }.foregroundColor(.white).padding().background(Self.background)
     }
 }
 

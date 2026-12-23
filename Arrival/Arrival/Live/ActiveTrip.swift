@@ -18,6 +18,10 @@ final class ActiveTrip: ObservableObject {
     private struct Saved: Codable {
         let plan: LiveTripPlan
         let trains: [LiveTrain?]
+        /// What happened so far, to count. Missing in what older versions saved.
+        var marks: [String]?
+        /// When the trip was meant to be over as it was started. Missing in what older versions saved.
+        var due: Int?
     }
     private static let key = "activeTrip"
     
@@ -46,6 +50,17 @@ final class ActiveTrip: ObservableObject {
     /// What BART has said about each train. Kept, because BART stops mentioning a stop once the train has left it.
     private(set) var trains: [LiveTrain?] = []
     
+    /// When the trip was meant to be over as it was started, even if it has changed to other trains since.
+    private(set) var due: Int? = nil
+    /// How many seconds later than that it got there, or fewer than none if it was early. Nil if BART never said when the last
+    /// train would, because then there's only the schedule.
+    var lateness: Int? {
+        guard let plan = self.plan, let status = self.status, let due = self.due, let train = self.trains.last ?? nil, train.stops[plan.to.station]?.arrives != nil else {
+            return nil
+        }
+        return status.finishes - due
+    }
+    
     private var timer: Timer? = nil
     private var isRefreshing = false
     private var isOpen = false
@@ -66,6 +81,11 @@ final class ActiveTrip: ObservableObject {
     /// What to alert someone about if the server doesn't in time.
     private var waitingNotice: (notice: LiveNotice, due: Date)? = nil
     
+    /// What happened on this trip so far, so that each thing is counted once for a trip.
+    private var marks: Set<String> = []
+    /// How many times in a row nothing was found to fix a problem.
+    private var failedFixes = 0
+    
     private init() {
         guard let data = UserDefaults.standard.data(forKey: Self.key), let saved = try? JSONDecoder().decode(Saved.self, from: data) else {
             LiveUpdates.shared.resume(plan: nil)
@@ -73,11 +93,14 @@ final class ActiveTrip: ObservableObject {
         }
         let status = saved.plan.status(trains: saved.trains, at: Self.now)
         guard status.finishes > Self.now - 10 * 60 else {
+            Usage.count(ride: .unfinished)
             self.forget()
             LiveUpdates.shared.resume(plan: nil)
             return
         }
         self.plan = saved.plan
+        self.due = saved.due ?? saved.plan.to.arrives
+        self.marks = Set(saved.marks ?? [])
         self.trains = saved.trains
         self.status = status
         self.isShowing = true
@@ -89,11 +112,14 @@ final class ActiveTrip: ObservableObject {
     
     func start(_ trip: TripPlan) async -> Bool {
         guard let plan = await ArrivalDataManager.shared.livePlan(for: trip) else {
+            Usage.fail(.tripStart)
             return false
         }
+        Usage.started(plan)
         self.reset()
         TripLog.add("START \(Self.describe(plan)), location \(TripLocator.isOn ? "on" : "off")")
         self.trains = ArrivalDataManager.shared.liveTrains(for: plan)
+        self.due = plan.to.arrives
         let status = plan.status(trains: self.trains, at: Self.now)
         withAnimation {
             self.plan = plan
@@ -112,6 +138,13 @@ final class ActiveTrip: ObservableObject {
     }
     func end() async {
         TripLog.add("END")
+        if (self.plan != nil && self.status?.phase != .arrived) {
+            Usage.count(.end)
+            self.mark(.ended)
+            if (self.hadTrouble) {
+                self.mark(.quit)
+            }
+        }
         self.stop()
         self.forget()
         withAnimation {
@@ -124,6 +157,8 @@ final class ActiveTrip: ObservableObject {
         await LiveUpdates.shared.endTrips(with: nil)
     }
     private func reset() {
+        self.marks = []
+        self.failedFixes = 0
         self.message = nil
         self.better = nil
         self.backup = nil
@@ -139,6 +174,20 @@ final class ActiveTrip: ObservableObject {
     /// For the log, such as "ROCK 8:19:00 > MCAR 8:22:00 (SFO Airport 1847)".
     private static func describe(_ plan: LiveTripPlan) -> String {
         return plan.legs.map({ "\($0.from.station) \(TripLog.time($0.from.departs)) > \($0.to.station) \(TripLog.time($0.to.arrives)) (\($0.destination) \($0.trip)\($0.isBoarded == true ? ", on it" : ""))" }).joined(separator: ", then ")
+    }
+    
+    // MARK: Counting
+    
+    /// Counts something that happened on this trip, once.
+    func mark(_ ride: UsageRide) {
+        guard self.plan != nil, self.marks.insert(ride.rawValue).inserted else {
+            return
+        }
+        Usage.count(ride: ride)
+        self.save()
+    }
+    private var hadTrouble: Bool {
+        return self.marks.contains(where: { UsageRide(rawValue: $0)?.group == .trouble })
     }
     
     // MARK: Following along
@@ -267,8 +316,16 @@ final class ActiveTrip: ObservableObject {
                 self.status = status
             }
         }
+        if (status.late >= 5 * 60 && status.phase != .arrived) {
+            self.mark(.late)
+        }
         self.locator.needsAccuracy(status.phase == .riding ? status.isUnsure == true : status.departs - Self.now < 10 * 60)
         if (status.phase == .arrived) {
+            Usage.count(.arrive)
+            self.mark(.arrived)
+            if (!self.hadTrouble) {
+                self.mark(.smooth)
+            }
             self.stop()
             self.forget()
             self.better = nil
@@ -419,6 +476,7 @@ final class ActiveTrip: ObservableObject {
         }
         switch finding {
         case .boarded:
+            Usage.count(.noticedAboard)
             self.change(to: plan.boarding(status.leg))
         case .missed where self.lastSearch.timeIntervalSinceNow < -20:
             self.lastSearch = .now
@@ -454,6 +512,7 @@ final class ActiveTrip: ObservableObject {
             return
         }
         TripLog.add("ANSWER \(isOnTrain ? "on the train" : "missed it")")
+        Usage.count(isOnTrain ? .aboard : .missed)
         if (isOnTrain) {
             self.change(to: plan.boarding(status.leg))
             await LiveUpdates.shared.finishSending()
@@ -474,10 +533,16 @@ final class ActiveTrip: ObservableObject {
         let leg = plan.legs[status.leg]
         guard let next = await ArrivalDataManager.shared.replan(plan, waitingFor: status.leg, missed: leg.trip), self.isStill(plan) else {
             if (isCertain && self.isStill(plan)) {
+                self.mark(.missed)
+                self.mark(.stuck)
                 self.message = LiveNotice(title: "There are no more trains", body: "Nothing else goes from \(leg.from.name) to \(plan.to.name) for now.")
             }
             return
         }
+        if (!isCertain) {
+            Usage.count(.noticedMissed)
+        }
+        self.mark(.missed)
         self.change(to: next, notice: LiveNotice(title: isCertain ? "Next train" : "Looks like you missed your train", body: self.instruction(next, leg: status.leg)))
     }
     /// Goes on with a train that someone is on or wants to take.
@@ -494,6 +559,17 @@ final class ActiveTrip: ObservableObject {
             return false
         }
         let leg = new.legs[status.leg]
+        if (isNoticed) {
+            Usage.count(.noticedOther)
+            self.mark(.noticed)
+        } else if (leg.trip != plan.legs[status.leg].trip || leg.day != plan.legs[status.leg].day) {
+            Usage.count(.switched)
+            self.mark(.chose)
+            let sooner = status.finishes - new.status(trains: ArrivalDataManager.shared.liveTrains(for: new), at: Self.now).finishes
+            if (abs(sooner) >= 60) {
+                self.mark(sooner > 0 ? .sooner : .later)
+            }
+        }
         if (!isNoticed) {
             self.hasChosen = true
         }
@@ -506,6 +582,14 @@ final class ActiveTrip: ObservableObject {
             return
         }
         self.lastSearch = .now
+        switch problem {
+        case .canceled:
+            self.mark(.canceled)
+        case .skipped:
+            self.mark(.skipped)
+        case .missed:
+            self.mark(.connection)
+        }
         let leg = plan.legs[status.leg]
         var found: LiveTripPlan?
         if (status.phase == .riding) {
@@ -518,8 +602,14 @@ final class ActiveTrip: ObservableObject {
             found = await ArrivalDataManager.shared.replan(plan, waitingFor: status.leg)
         }
         guard let new = found, self.isStill(plan), new != plan, new.status(trains: ArrivalDataManager.shared.liveTrains(for: new), at: Self.now).problem == nil else {
+            // The first tries can be too early, before BART has said how the other trains are doing
+            self.failedFixes += self.isStill(plan) ? 1 : 0
+            if (self.failedFixes >= 3) {
+                self.mark(.stuck)
+            }
             return
         }
+        self.failedFixes = 0
         // The first train that isn't the same
         let changed = new.legs.indices.first(where: { !plan.legs.indices.contains($0) || plan.legs[$0].trip != new.legs[$0].trip || plan.legs[$0].to.station != new.legs[$0].to.station }) ?? status.leg
         let title: String
@@ -531,6 +621,7 @@ final class ActiveTrip: ObservableObject {
         case .missed:
             title = "You would miss your next train"
         }
+        Usage.count(.replanned)
         self.change(to: new, notice: LiveNotice(title: title, body: self.instruction(new, leg: changed)))
     }
     private func instruction(_ plan: LiveTripPlan, leg index: Int) -> String {
@@ -593,6 +684,8 @@ final class ActiveTrip: ObservableObject {
     }
     func takeBetter() {
         if let better = self.better {
+            Usage.count(.quicker)
+            self.mark(.quicker)
             self.change(to: better)
         }
     }
@@ -630,7 +723,7 @@ final class ActiveTrip: ObservableObject {
         return status.phase == .riding ? leg.to.station : leg.from.station
     }
     private func save() {
-        guard let plan = self.plan, let data = try? JSONEncoder().encode(Saved(plan: plan, trains: self.trains)) else {
+        guard let plan = self.plan, let data = try? JSONEncoder().encode(Saved(plan: plan, trains: self.trains, marks: self.marks.sorted(), due: self.due)) else {
             return
         }
         UserDefaults.standard.set(data, forKey: Self.key)

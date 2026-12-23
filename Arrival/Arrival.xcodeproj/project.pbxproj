@@ -46,6 +46,8 @@
 		C5B100092EE0000100000001 /* LiveUpdates.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5B100032EE0000100000001 /* LiveUpdates.swift */; };
 		C5B1000A2EE0000100000001 /* ActiveTrip.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5B100042EE0000100000001 /* ActiveTrip.swift */; };
 		C5B1000B2EE0000100000001 /* TripScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5B100052EE0000100000001 /* TripScreen.swift */; };
+		C5B100512EE0000100000001 /* Usage.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5B100502EE0000100000001 /* Usage.swift */; };
+		C5B100532EE0000100000001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = C5B100522EE0000100000001 /* PrivacyInfo.xcprivacy */; };
 		C5B100312EE0000100000001 /* TripLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5B100302EE0000100000001 /* TripLog.swift */; };
 		C5B1000C2EE0000100000001 /* StationLiveButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5B100062EE0000100000001 /* StationLiveButton.swift */; };
 		C5B1000E2EE0000100000001 /* LiveTrips.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5B1000D2EE0000100000001 /* LiveTrips.swift */; };
@@ -196,6 +198,8 @@
 		C5B100032EE0000100000001 /* LiveUpdates.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveUpdates.swift; sourceTree = "<group>"; };
 		C5B100042EE0000100000001 /* ActiveTrip.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActiveTrip.swift; sourceTree = "<group>"; };
 		C5B100052EE0000100000001 /* TripScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TripScreen.swift; sourceTree = "<group>"; };
+		C5B100502EE0000100000001 /* Usage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Usage.swift; sourceTree = "<group>"; };
+		C5B100522EE0000100000001 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		C5B100302EE0000100000001 /* TripLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TripLog.swift; sourceTree = "<group>"; };
 		C5B100062EE0000100000001 /* StationLiveButton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StationLiveButton.swift; sourceTree = "<group>"; };
 		C5B1000D2EE0000100000001 /* LiveTrips.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveTrips.swift; sourceTree = "<group>"; };
@@ -325,6 +329,7 @@
 				C597BA7A2A842A2D00F2F839 /* IconBadge.swift */,
 				C5DD85C52A85676A00035F6B /* TimeDisplayText.swift */,
 				C5A700062ED9000100000001 /* LocationService.swift */,
+				C5B100502EE0000100000001 /* Usage.swift */,
 			);
 			path = Utility;
 			sourceTree = "<group>";
@@ -371,6 +376,7 @@
 				C5B1001D2EE0000100000001 /* Live */,
 				C5007B5B2A89145100125E65 /* Utility */,
 				C597BA4F2A8428AC00F2F839 /* Assets.xcassets */,
+				C5B100522EE0000100000001 /* PrivacyInfo.xcprivacy */,
 				C597BA512A8428AC00F2F839 /* Preview Content */,
 			);
 			path = Arrival;
@@ -684,6 +690,7 @@
 			files = (
 				C597BA532A8428AC00F2F839 /* Preview Assets.xcassets in Resources */,
 				C597BA502A8428AC00F2F839 /* Assets.xcassets in Resources */,
+				C5B100532EE0000100000001 /* PrivacyInfo.xcprivacy in Resources */,
 				C55305EA30DC30F000FF6E02 /* AppIcon.icon in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -758,6 +765,7 @@
 				C5B100462EE0000100000001 /* TripAnswer.swift in Sources */,
 				C5B1000B2EE0000100000001 /* TripScreen.swift in Sources */,
 				C5B100312EE0000100000001 /* TripLog.swift in Sources */,
+				C5B100512EE0000100000001 /* Usage.swift in Sources */,
 				C5B1000C2EE0000100000001 /* StationLiveButton.swift in Sources */,
 				C5A700382ED9000100000001 /* SiriViews.swift in Sources */,
 				C5A700362ED9000100000001 /* SiriIntents.swift in Sources */,

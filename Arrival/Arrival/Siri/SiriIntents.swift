@@ -40,6 +40,7 @@ struct NextTrainsIntent: AppIntent, PredictableIntent {
     
     @MainActor
     func perform() async throws -> some ReturnsValue<[TrainEntity]> & ProvidesDialog & ShowsSnippetView {
+        Usage.count(.siriTrains)
         async let realtime: Void = ArrivalDataManager.shared.prepareRealtime()
         let start = try await StationFinder.start(self.station, asking: self.$station)
         let toward = try self.toward?.stop()
@@ -82,6 +83,7 @@ struct PlanTripIntent: AppIntent, PredictableIntent {
     
     @MainActor
     func perform() async throws -> some ReturnsValue<[TripEntity]> & ProvidesDialog & ShowsSnippetView {
+        Usage.count(.siriPlan)
         async let realtime: Void = ArrivalDataManager.shared.prepareRealtime()
         let start = try await StationFinder.start(self.start, asking: self.$start)
         let end = try self.destination.stop()
@@ -122,6 +124,7 @@ struct TrainArrivalIntent: AppIntent {
     }
     
     func perform() async throws -> some ReturnsValue<Date?> & ProvidesDialog {
+        Usage.count(.siriArrival)
         try await ArrivalDataManager.shared.prepare()
         await ArrivalDataManager.shared.prepareRealtime()
         let station = try self.station.stop()
@@ -138,6 +141,7 @@ struct ServiceAlertsIntent: AppIntent {
     
     @MainActor
     func perform() async throws -> some ReturnsValue<[AlertEntity]> & ProvidesDialog & ShowsSnippetView {
+        Usage.count(.siriAlerts)
         let (alerts, isCurrent, isKnown) = await BARTAlert.current()
         guard isKnown else {
             throw SiriError.noAlerts
@@ -158,6 +162,7 @@ struct OpenStationIntent: OpenIntent {
     
     @MainActor
     func perform() async throws -> some IntentResult {
+        Usage.count(.siriOpen)
         try await ArrivalDataManager.shared.prepare()
         await AppState.shared.open(try self.target.stop())
         return .result()
@@ -173,6 +178,7 @@ struct SearchStationsIntent: ShowInAppSearchResultsIntent {
     
     @MainActor
     func perform() async throws -> some IntentResult {
+        Usage.count(.siriSearch)
         AppState.shared.search(for: self.criteria.term)
         return .result()
     }

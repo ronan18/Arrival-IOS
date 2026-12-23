@@ -18,6 +18,15 @@ struct ScheduleUpdateBanner: View {
     let update: ScheduleUpdate
     let style: Style
     
+    /// Whether there is anything to show for this.
+    static func isShown(_ update: ScheduleUpdate) -> Bool {
+        switch update {
+        case .working(.downloading), .working(.installing), .updated:
+            return true
+        case .idle, .loading, .failed, .working(.checking):
+            return false
+        }
+    }
     var body: some View {
         switch update {
         case .working(.downloading(let progress)):

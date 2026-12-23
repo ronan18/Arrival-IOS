@@ -27,12 +27,16 @@ struct ContentView: View {
             if (scene == .active) {
                 self.appState.startTimer()
                 self.trip.open()
+                Usage.open(settings: self.appState.usageSettings)
                 Task {
                     await self.appState.refresh()
                 }
             } else {
                 self.appState.stopTimer()
                 self.trip.close()
+            }
+            if (scene == .background) {
+                Usage.close()
             }
         })
         

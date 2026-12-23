@@ -11,7 +11,7 @@ struct SettingsScreen: View {
     @EnvironmentObject var appState: AppState
     @AppStorage("displayNavigationTime") var displayNavigationTime = true
     @AppStorage(TripLocator.key) var followTripLocation = true
-    @State var hasTripLog = !TripLog.isEmpty
+    @AppStorage(Usage.key) var shareUsage = true
     var version: String {
         let info = Bundle.main.infoDictionary
         return "v\(info?["CFBundleShortVersionString"] as? String ?? "") (\(info?["CFBundleVersion"] as? String ?? ""))"
@@ -35,14 +35,10 @@ struct SettingsScreen: View {
                         ActiveTrip.shared.updateLocator()
                     })
                 }
-                if (self.hasTripLog) {
-                    Section(footer: Text("What trip mode noticed on your last trips. Stays on this device unless you share it.").foregroundColor(.gray)) {
-                        ShareLink("Share trip log", item: TripLog.file).foregroundColor(.accentColor)
-                        Button("Clear trip log", role: .destructive) {
-                            TripLog.clear()
-                            self.hasTripLog = false
-                        }.foregroundColor(.red)
-                    }
+                Section(header: Text("Privacy"), footer: Text("Collect anonymous usage statistics to help improve Arrival.").foregroundColor(.gray)) {
+                    Toggle("Share anonymous usage", isOn: self.$shareUsage).onChange(of: self.shareUsage, perform: {_ in
+                        Usage.settingChanged()
+                    })
                 }
                 Section(header: Text("System Configuration")) {
                     SettingsRow("Version", self.version)

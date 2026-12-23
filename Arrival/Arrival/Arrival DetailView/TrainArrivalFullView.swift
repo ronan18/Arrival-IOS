@@ -42,10 +42,6 @@ struct TrainArrivalFullView: View {
                                 HStack {
                                     Text(ArrivalDataManager.shared.stations.byStopID(time.stopId)?.shortName ?? "").font(.headline)
                                     Spacer()
-                                    if(self.appState.realtime(time.id, on: self.serviceDay) != nil) {
-                                        
-                                        LiveBadge()
-                                    }
                                     HStack {
                                        
                                         TimeDisplayText(Date(bartTime: time.arrivalTime, on: self.serviceDay) + (self.appState.realtime(time.id, on: self.serviceDay)?.arrival ?? 0), mode: self.timeDisplayMode)
@@ -110,6 +106,7 @@ struct TrainViewHeader: View {
                     
                     Text(self.train.direction).font(.headline).lineLimit(1)
                     Spacer()
+                    LiveLabel(isPredicted: self.appState.realtime((self.selected ?? self.train.stopTime).id, on: (self.selected ?? self.train.stopTime).serviceDay ?? .now) != nil)
                 }
                 Text(ArrivalDataManager.shared.stations.byStopID(train.stopTime.stopId)?.shortName ?? "")
             }.padding(.horizontal)
@@ -133,13 +130,9 @@ struct TrainViewHeader: View {
                                     HStack {
                                         
                                         TimeDisplayText(self.appState.departure(of: arrival), mode: .timeTill)
-                                        
-                                        if(self.appState.realtime(dispTrain.stopTime.id, on: dispTrain.stopTime.serviceDay ?? .now) != nil) {
-                                            
-                                            // Text(String(self.appState.realtimeStopTimes[train.stopTime.id]?.arrival.delay ?? 0)).font(.system(size: 9))
+                                        if (self.appState.realtime(dispTrain.stopTime.id, on: dispTrain.stopTime.serviceDay ?? .now) != nil) {
                                             LiveBadge()
                                         }
-                                        
                                     }.padding(.vertical, 5).padding(.horizontal, 10).frame(width: 85).background(dispTrain.stopTime.id == self.selected?.id ? Color(bartColor: self.train.route.routeColor) : Color("CardBG"), in: Capsule()).overlay(Capsule().strokeBorder(Color(bartColor: self.train.route.routeColor), lineWidth: 1.5)).contentShape(Capsule())
                                 }.foregroundColor(dispTrain.stopTime.id == self.selected?.id ? .black : Color("TextColor"))
                                 

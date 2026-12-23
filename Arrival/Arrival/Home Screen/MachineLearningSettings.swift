@@ -21,7 +21,7 @@ struct MachineLearningSettings: View {
     var body: some View {
         Form {
             Section {
-                Text("Arrival uses on device machine learning to suggest and show BART information to you. To protect your privacy, all of this happens on your device and never leaves it.").font(.subheadline)
+                Text("Arrival uses on device machine learning to suggest and show BART information to you. To protect your privacy, this happens on your device, and what it learns never leaves it.").font(.subheadline)
             }
             Section(header: Text("Direction Filter"), footer: Text("Predicts which train direction you are most likely to want at a station and shows it first.").foregroundColor(.gray)) {
                 SettingsRow("Direction choices", self.directionChoices.formatted())

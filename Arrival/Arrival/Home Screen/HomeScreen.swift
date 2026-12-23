@@ -25,7 +25,8 @@ struct HomeScreen: View {
             if (self.appState.needsFromStation) {
                 AuthorizeLocationView().environmentObject(appState)
             } else {
-            if (self.appState.toStation == nil) {
+            // There are no trains to choose from until the schedule is there
+            if (self.appState.toStation == nil && !(self.appState.scheduleUpdateStyle == .large && ScheduleUpdateBanner.isShown(self.appState.scheduleUpdate))) {
                 Picker(selection: .init(get: {self.appState.directionFilter}, set: {self.appState.chooseDirection($0)}), label: Text("Train Direction")) {
                     Text("Northbound").tag(TrainDirection?.some(.north))
                     Text("Southbound").tag(TrainDirection?.some(.south))
@@ -51,14 +52,6 @@ struct HomeScreen: View {
                 if (self.appState.arrivals.isEmpty && !self.appState.isLoadingArrivals && !self.appState.cycling && !self.appState.scheduleUpdate.isWorking) {
                     if (self.appState.fromStation != nil) {
                         Text(self.appState.toStation == nil ? "No upcoming trains" : "No trips found for this time").font(.headline).padding(.vertical)
-                    }
-                    Button(action: {
-                        Task {
-                            await self.appState.cycle()
-                        }
-                        
-                    }) {
-                        Text("Cycle")
                     }
                 }
                 if (self.trip.isMinimized) {

@@ -136,13 +136,13 @@ struct PlanRideStep: View {
                         Text(ArrivalDataManager.shared.stations.byStopID(start?.stopId ?? "")?.shortName ?? trip?.id ?? "")
                     }
                     Spacer()
-                    if(self.appState.realtime(start?.id, on: self.ride.serviceDay) != nil) {
-                       
-                   // Text(String(self.appState.realtimeStopTimes[train.stopTime.id]?.arrival.delay ?? 0)).font(.system(size: 9))
-                    LiveBadge()
-                        
+                    VStack(alignment: .trailing) {
+                        TimeDisplayText(self.departs, mode: .etd)
+                        // Not until the train is known
+                        if (self.start != nil) {
+                            LiveLabel(isPredicted: self.appState.realtime(self.start?.id, on: self.ride.serviceDay) != nil)
+                        }
                     }
-                    TimeDisplayText(self.departs, mode: .etd)
                 }
                 if (self.intermediates.count > 0 && self.end != nil && self.start != nil) {
                     // Counting the one to get off at, like during the trip
@@ -180,12 +180,6 @@ struct PlanRideStep: View {
                         Text(ArrivalDataManager.shared.stations.byStopID(end?.stopId ?? "")?.shortName ?? trip?.id ?? "").font(.headline)
                     }
                     Spacer()
-                    if(self.appState.realtime(end?.id, on: self.ride.serviceDay) != nil) {
-                       
-                   // Text(String(self.appState.realtimeStopTimes[train.stopTime.id]?.arrival.delay ?? 0)).font(.system(size: 9))
-                    LiveBadge()
-                        
-                    }
                     TimeDisplayText(self.arrives, mode: .etd)
                 }
             }.padding(.leading, 20).padding([.vertical,.trailing]).foregroundColor(Color("TextColor"))
