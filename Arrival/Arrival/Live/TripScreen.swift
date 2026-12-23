@@ -37,8 +37,9 @@ struct TripScreen: View {
                             }
                             // Lies over the end of what is done
                             Color.clear.frame(height: current > 0 ? Self.peek : 0).id(Self.now).padding(.top, current > 0 ? -Self.peek : 0).allowsHitTesting(false)
-                            // High enough that what is done can always be scrolled out of view
-                            self.steps(plan, status, from: current).padding().frame(minHeight: max(0, space.size.height - (current > 0 ? Self.peek : 0)), alignment: .top)
+                            // High enough that what is done can always be scrolled out of view. Without a size of their own, the
+                            // steps would shrink their text to share that height
+                            self.steps(plan, status, from: current).fixedSize(horizontal: false, vertical: true).padding().frame(minHeight: max(0, space.size.height - (current > 0 ? Self.peek : 0)), alignment: .top)
                         }
                     }.modifier(TripSnapping(rest: current > 0 ? max(0, self.doneHeight - Self.peek) : 0)).onAppear {
                         scroll.scrollTo(Self.now, anchor: .top)
@@ -387,26 +388,33 @@ private struct TripProgressBar: View {
 private struct TripChangeText: View {
     let leg: LiveTripPlan.Leg
     let connection: LiveTripStatus.Connection
-    private var text: String {
-        let station = self.leg.from.name
+    /// - Parameter station: whether to say where. The trains before and after this say so too.
+    private func text(station: Bool) -> String {
+        let place = station ? " at \(self.leg.from.name)" : ""
         let time: String
         if (self.leg.isConnector || self.connection.departs < self.connection.arrives) {
-            time = "change trains at \(station)"
+            time = "change trains\(place)"
         } else if (self.connection.isTight) {
-            time = self.connection.minutes < 1 ? "less than a minute to change at \(station)" : "only \(self.connection.minutes) min to change at \(station)"
+            time = self.connection.minutes < 1 ? "less than a minute to change\(place)" : "only \(self.connection.minutes) min to change\(place)"
         } else {
-            time = "wait for \(self.connection.minutes) min at \(station)"
+            time = "wait for \(self.connection.minutes) min\(place)"
         }
         return [time, self.connection.place].compactMap({ $0 }).joined(separator: ", ")
     }
+    private func line(station: Bool) -> Text {
+        let text = self.text(station: station)
+        guard self.connection.isTight else {
+            return Text(text).font(.subheadline)
+        }
+        return (Text(Image(systemName: "exclamationmark.triangle.fill")).foregroundColor(.orange) + Text(" \(text)")).font(.subheadline.bold())
+    }
     var body: some View {
-        VStack(spacing: 2) {
-            if (self.connection.isTight) {
-                (Text(Image(systemName: "exclamationmark.triangle.fill")).foregroundColor(.orange) + Text(" \(self.text)")).font(.subheadline.bold())
-            } else {
-                Text(self.text).font(.subheadline)
-            }
-        }.multilineTextAlignment(.center).accessibilityElement(children: .combine)
+        // On one line if at all possible
+        ViewThatFits(in: .horizontal) {
+            self.line(station: true).fixedSize()
+            self.line(station: false).fixedSize()
+            self.line(station: false).fixedSize(horizontal: false, vertical: true)
+        }.multilineTextAlignment(.center).accessibilityElement(children: .ignore).accessibilityLabel(self.text(station: true))
     }
 }
 

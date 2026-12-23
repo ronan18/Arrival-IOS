@@ -13,7 +13,7 @@ struct SettingsScreen: View {
     @AppStorage("displayNavigationTime") var displayNavigationTime = true
     @AppStorage(TripLocator.key) var followTripLocation = true
     @AppStorage(Usage.key) var shareUsage = true
-    @AppStorage(RideSharing.key) var improvePredictions = false
+    @AppStorage(RideSharing.key) var improvePredictions = true
     @AppStorage(ArrivalDataManager.extraTransferMinutesKey) var extraTransferMinutes = 0
     var version: String {
         let info = Bundle.main.infoDictionary
@@ -48,14 +48,14 @@ struct SettingsScreen: View {
                 Section(header: Text("Trips"), footer: Text("Let Arrival estimate what train you're on using your location.").foregroundColor(.gray)) {
                     Toggle("Use location in trip mode", isOn: self.$followTripLocation).onChange(of: self.followTripLocation, perform: {_ in
                         ActiveTrip.shared.updateLocator()
+                        RideSharing.shared.settingChanged()
                     })
                 }
                 if (RideSharing.isAvailable) {
                     Section(header: Text("Testing"), footer: Text("When using trip mode, track train locations using your phone's GPS. They're sent to Arrival anonymously.").foregroundColor(.gray)) {
                         Toggle("Improve Arrival's ETA predictions", isOn: self.$improvePredictions).onChange(of: self.improvePredictions, perform: {_ in
                             RideSharing.shared.settingChanged()
-                            ActiveTrip.shared.updateLocator()
-                        })
+                        }).disabled(!self.followTripLocation)
                     }
                 }
                 Section(header: Text("Privacy"), footer: Text("Collect anonymous usage statistics to help improve Arrival.").foregroundColor(.gray)) {

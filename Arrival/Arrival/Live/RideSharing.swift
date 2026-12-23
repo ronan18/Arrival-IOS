@@ -8,11 +8,11 @@ import Foundation
 
 /// Tells Arrival's server how the train someone is on moves, to improve where it thinks trains are and when they arrive.
 ///
-/// Only for people who test Arrival, and only if they turn it on. What is sent is where the train was between two stations. Where
+/// Only for people who test Arrival, unless they turn it off or don't let trips use their location. What is sent is where the train was between two stations. Where
 /// someone was before and after it isn't, and nothing says who sent it. See `RideStretch`.
 @MainActor
 final class RideSharing {
-    /// The setting to turn this on.
+    /// The setting to turn this off.
     static let key = "improvePredictions"
     static let shared = RideSharing()
     /// Not in the App Store.
@@ -20,7 +20,7 @@ final class RideSharing {
         return Usage.isTesting
     }
     static var isOn: Bool {
-        return self.isAvailable && UserDefaults.standard.bool(forKey: self.key)
+        return self.isAvailable && TripLocator.isOn && UserDefaults.standard.object(forKey: self.key) as? Bool ?? true
     }
     
     private static let waitingKey = "waitingRides"

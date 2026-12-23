@@ -8,7 +8,7 @@ import CoreLocation
 import Foundation
 
 /// Follows the location during a trip, also while the app isn't open. iOS shows that in the status bar.
-/// It is only compared with where trains are, on this device, unless someone who tests Arrival turns on `RideSharing`.
+/// It is only compared with where trains are, on this device, except for `RideSharing` in versions for testing.
 @MainActor
 final class TripLocator: NSObject, CLLocationManagerDelegate {
     /// The setting to turn this off.
@@ -31,7 +31,7 @@ final class TripLocator: NSObject, CLLocationManagerDelegate {
     
     /// Only works while the app is open, but then carries on when it isn't. Never asks for permission.
     func start() {
-        guard Self.isOn || RideSharing.isOn, [.authorizedWhenInUse, .authorizedAlways].contains(self.manager.authorizationStatus) else {
+        guard Self.isOn, [.authorizedWhenInUse, .authorizedAlways].contains(self.manager.authorizationStatus) else {
             self.stop()
             return
         }
@@ -64,7 +64,7 @@ final class TripLocator: NSObject, CLLocationManagerDelegate {
             LiveSpot(place: LivePlace(latitude: location.coordinate.latitude, longitude: location.coordinate.longitude), accuracy: location.horizontalAccuracy, time: Int(location.timestamp.timeIntervalSince1970))
         })
         Task { @MainActor in
-            self.spot = self.isRunning && Self.isOn ? spots.last : nil
+            self.spot = self.isRunning ? spots.last : nil
             if (self.isRunning) {
                 self.onSpots(spots)
             }
