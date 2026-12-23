@@ -7,6 +7,7 @@
 
 import SwiftUI
 import ArrivalGTFS
+import ArrivalLive
 import ArrivalCore
 import CoreLocation
 struct StationCard: View {
@@ -23,7 +24,7 @@ struct StationCard: View {
             
             HStack {
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(station.stopName).font(.headline).lineLimit(1)
+                    Text(LiveNames.place(station.stopName)).font(.headline).lineLimit(1)
                     HStack(spacing: 0) {
                         ForEach(ArrivalDataManager.shared.lines(stopId: self.station.stopId)) {route in
                             Circle().frame(width: 10, height: 10).foregroundColor(Color(bartColor: route.routeColor)).padding(.trailing, 2)

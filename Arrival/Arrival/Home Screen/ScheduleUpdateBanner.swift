@@ -54,7 +54,7 @@ struct ScheduleUpdateBanner: View {
                 } else {
                     ProgressView()
                 }
-            }.foregroundColor(Color("TextColor")).padding(.horizontal, 14).frame(height: 46).modifier(GlassCapsule()).padding(.horizontal).accessibilityElement(children: .combine).transition(.move(edge: .bottom).combined(with: .opacity))
+            }.foregroundColor(Color("TextColor")).padding(.horizontal, 14).frame(height: 46).modifier(Glass(shape: Capsule())).padding(.horizontal).accessibilityElement(children: .combine).transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }
     private func icon(_ name: String, size: CGFloat, color: Color) -> some View {
@@ -78,12 +78,15 @@ struct ScheduleUpdateBanner: View {
 }
 
 /// Liquid Glass, or the closest thing to it before iOS 26.
-private struct GlassCapsule: ViewModifier {
+struct Glass<Background: SwiftUI.Shape>: ViewModifier {
+    let shape: Background
+    /// Whether it reacts to being touched.
+    var isInteractive = false
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
-            content.glassEffect(.regular, in: .capsule)
+            content.glassEffect(.regular.interactive(self.isInteractive), in: self.shape)
         } else {
-            content.background(.ultraThinMaterial, in: Capsule()).shadow(color: .black.opacity(0.2), radius: 10, y: 3)
+            content.background(.ultraThinMaterial, in: self.shape).shadow(color: .black.opacity(0.2), radius: 10, y: 3)
         }
     }
 }

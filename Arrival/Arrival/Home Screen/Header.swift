@@ -20,8 +20,7 @@ public struct ArrivalHeader: View {
                 ProgressView().progressViewStyle(.circular).tint(.white).padding(.leading,5).frame(width: 20, height: 20).scaleEffect(x: 0.7, y: 0.7, anchor: .center)
             }
             Spacer()
-            // Only for a station's trains, not for trips
-            if (self.appState.toStation == nil && !self.appState.needsFromStation) {
+            if (!self.appState.needsFromStation) {
                 StationLiveButton().environmentObject(self.appState)
             }
             Button(action: {

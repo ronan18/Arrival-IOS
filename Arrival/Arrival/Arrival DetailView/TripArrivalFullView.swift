@@ -30,6 +30,25 @@ struct TripArrivalFullView: View {
     var body: some View {
         NavigationView {
             ScrollView{
+                HStack {
+                    Text("Trip Details").font(.largeTitle).bold().accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    if (self.startsSoon) {
+                        Button("start trip") {
+                            self.starting = true
+                            Task {
+                                if (await ActiveTrip.shared.start(self.trip)) {
+                                    self.appState.arrivalToDisplay = nil
+                                } else {
+                                    self.startFailed = true
+                                }
+                                self.starting = false
+                            }
+                        }.buttonStyle(TripButtonStyle(isProminent: true)).disabled(self.starting).alert("This trip isn't in the schedule anymore", isPresented: self.$startFailed) {
+                            Button("OK", role: .cancel) {}
+                        }
+                    }
+                }.padding(.horizontal)
                 LazyVStack(pinnedViews: [.sectionHeaders]) {
                     Section(header:
                         VStack {
@@ -56,23 +75,6 @@ struct TripArrivalFullView: View {
                         Divider()
                     }.background(Color("TripDetailsBar"))) {
                         VStack {
-                            if (self.startsSoon) {
-                                Button(action: {
-                                    self.starting = true
-                                    Task {
-                                        if (await ActiveTrip.shared.start(self.trip)) {
-                                            self.appState.arrivalToDisplay = nil
-                                        } else {
-                                            self.startFailed = true
-                                        }
-                                        self.starting = false
-                                    }
-                                }) {
-                                    Label("start trip", systemImage: "tram.fill").font(.headline).frame(maxWidth: .infinity)
-                                }.buttonStyle(.borderedProminent).controlSize(.large).disabled(self.starting).padding(.top, 10).alert("This trip isn't in the schedule anymore", isPresented: self.$startFailed) {
-                                    Button("OK", role: .cancel) {}
-                                }
-                            }
                             Text("\(Image(systemName: "clock")) \(self.beforeTrip)").font(.subheadline).multilineTextAlignment(.center)
                             
                             ForEach(self.trip.steps) {step in
@@ -89,7 +91,7 @@ struct TripArrivalFullView: View {
                     }
                    
                 }
-            }.navigationTitle("Trip Details").navigationBarItems(trailing: Button(action: {
+            }.navigationBarTitleDisplayMode(.inline).navigationBarItems(trailing: Button(action: {
                 self.appState.arrivalToDisplay = nil
             }){
                 Text("Close")

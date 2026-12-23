@@ -225,7 +225,7 @@ public extension Stop {
         case "OAKL":
             return "OAK Airport"
         default:
-            return self.stopName
+            return LiveNames.place(self.stopName)
         }
     }
     /// What else people call it, such as "Bay Point" for "Pittsburg / Bay Point".

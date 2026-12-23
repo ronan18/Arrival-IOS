@@ -62,6 +62,10 @@
 		C5B100082EE0000100000001 /* LiveServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5B100022EE0000100000001 /* LiveServer.swift */; };
 		C5B100092EE0000100000001 /* LiveUpdates.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5B100032EE0000100000001 /* LiveUpdates.swift */; };
 		C5B1000A2EE0000100000001 /* ActiveTrip.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5B100042EE0000100000001 /* ActiveTrip.swift */; };
+		C5B100422EE0000100000001 /* TripLocator.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5B100412EE0000100000001 /* TripLocator.swift */; };
+		C5B100442EE0000100000001 /* TripBuzz.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5B100432EE0000100000001 /* TripBuzz.swift */; };
+		C5B100462EE0000100000001 /* TripAnswer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5B100452EE0000100000001 /* TripAnswer.swift */; };
+		C5B100472EE0000100000001 /* TripAnswer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5B100452EE0000100000001 /* TripAnswer.swift */; };
 		C5B1000B2EE0000100000001 /* TripScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5B100052EE0000100000001 /* TripScreen.swift */; };
 		C5B1000C2EE0000100000001 /* StationLiveButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5B100062EE0000100000001 /* StationLiveButton.swift */; };
 		C5B1000E2EE0000100000001 /* LiveTrips.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5B1000D2EE0000100000001 /* LiveTrips.swift */; };
@@ -202,6 +206,9 @@
 		C5B100022EE0000100000001 /* LiveServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveServer.swift; sourceTree = "<group>"; };
 		C5B100032EE0000100000001 /* LiveUpdates.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveUpdates.swift; sourceTree = "<group>"; };
 		C5B100042EE0000100000001 /* ActiveTrip.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ActiveTrip.swift; sourceTree = "<group>"; };
+		C5B100412EE0000100000001 /* TripLocator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TripLocator.swift; sourceTree = "<group>"; };
+		C5B100432EE0000100000001 /* TripBuzz.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TripBuzz.swift; sourceTree = "<group>"; };
+		C5B100452EE0000100000001 /* TripAnswer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TripAnswer.swift; sourceTree = "<group>"; };
 		C5B100052EE0000100000001 /* TripScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TripScreen.swift; sourceTree = "<group>"; };
 		C5B100062EE0000100000001 /* StationLiveButton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StationLiveButton.swift; sourceTree = "<group>"; };
 		C5B1000D2EE0000100000001 /* LiveTrips.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveTrips.swift; sourceTree = "<group>"; };
@@ -446,6 +453,9 @@
 				C5B100022EE0000100000001 /* LiveServer.swift */,
 				C5B100032EE0000100000001 /* LiveUpdates.swift */,
 				C5B100042EE0000100000001 /* ActiveTrip.swift */,
+				C5B100412EE0000100000001 /* TripLocator.swift */,
+				C5B100432EE0000100000001 /* TripBuzz.swift */,
+				C5B100452EE0000100000001 /* TripAnswer.swift */,
 				C5B100052EE0000100000001 /* TripScreen.swift */,
 				C5B100062EE0000100000001 /* StationLiveButton.swift */,
 			);
@@ -733,6 +743,9 @@
 				C5B100082EE0000100000001 /* LiveServer.swift in Sources */,
 				C5B100092EE0000100000001 /* LiveUpdates.swift in Sources */,
 				C5B1000A2EE0000100000001 /* ActiveTrip.swift in Sources */,
+				C5B100422EE0000100000001 /* TripLocator.swift in Sources */,
+				C5B100442EE0000100000001 /* TripBuzz.swift in Sources */,
+				C5B100462EE0000100000001 /* TripAnswer.swift in Sources */,
 				C5B1000B2EE0000100000001 /* TripScreen.swift in Sources */,
 				C5B1000C2EE0000100000001 /* StationLiveButton.swift in Sources */,
 				C5A700382ED9000100000001 /* SiriViews.swift in Sources */,
@@ -798,6 +811,7 @@
 				C5B100122EE0000100000001 /* ArrivalWidgets.swift in Sources */,
 				C5B100132EE0000100000001 /* TripLiveActivity.swift in Sources */,
 				C5B100142EE0000100000001 /* StationLiveActivity.swift in Sources */,
+				C5B100472EE0000100000001 /* TripAnswer.swift in Sources */,
 				C5B100152EE0000100000001 /* LiveAttributes.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -965,11 +979,12 @@
 				DEVELOPMENT_TEAM = 7M5JDZSYX7;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Arrival-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = Arrival;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.navigation";
 				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				INFOPLIST_KEY_NSSupportsLiveActivitiesFrequentUpdates = YES;
-				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Arrival uses your location to show the closest stations and how long it takes to get to them";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Arrival uses your location to show the closest stations, how long it takes to get to them, and which train you are on during a trip";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -1001,11 +1016,12 @@
 				DEVELOPMENT_TEAM = 7M5JDZSYX7;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Arrival-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = Arrival;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.navigation";
 				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				INFOPLIST_KEY_NSSupportsLiveActivitiesFrequentUpdates = YES;
-				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Arrival uses your location to show the closest stations and how long it takes to get to them";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Arrival uses your location to show the closest stations, how long it takes to get to them, and which train you are on during a trip";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;

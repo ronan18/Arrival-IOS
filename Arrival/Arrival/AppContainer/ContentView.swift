@@ -17,6 +17,8 @@ struct ContentView: View {
             if (self.trip.isShowing) {
                 TripScreen().environmentObject(appState).transition(.move(edge: .bottom)).zIndex(1)
             }
+        }.overlay(alignment: .top) {
+            TripMessage()
         }.onOpenURL(perform: {link in
             Task {
                 await self.appState.open(link)
@@ -24,13 +26,13 @@ struct ContentView: View {
         }).onChange(of: scene, perform: {scene in
             if (scene == .active) {
                 self.appState.startTimer()
-                self.trip.startTimer()
+                self.trip.open()
                 Task {
                     await self.appState.refresh()
                 }
             } else {
                 self.appState.stopTimer()
-                self.trip.stopTimer()
+                self.trip.close()
             }
         })
         

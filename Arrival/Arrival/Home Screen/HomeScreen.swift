@@ -11,12 +11,12 @@ import ArrivalGTFS
 struct HomeScreen: View {
     @EnvironmentObject var appState: AppState
     @Environment(\.scenePhase) var scenePhase
+    @ObservedObject var trip = ActiveTrip.shared
    
     var body: some View {
         VStack(spacing: 0) {
             ArrivalHeader().environmentObject(appState)
             DestinationBar().environmentObject(appState)
-            ActiveTripBar()
             if (self.appState.scheduleUpdateStyle == .large) {
                 ScheduleUpdateBanner(update: self.appState.scheduleUpdate, style: .large)
             }
@@ -61,6 +61,10 @@ struct HomeScreen: View {
                         Text("Cycle")
                     }
                 }
+                if (self.trip.isMinimized) {
+                    // So the last train can be scrolled out from under the trip
+                    Color.clear.frame(height: 90)
+                }
             }.refreshable {
                 await self.appState.cycle()
             }
@@ -71,9 +75,12 @@ struct HomeScreen: View {
             
             Spacer()
         }.edgesIgnoringSafeArea(.bottom).overlay(alignment: .bottom) {
-            if (self.appState.scheduleUpdateStyle == .floating) {
-                ScheduleUpdateBanner(update: self.appState.scheduleUpdate, style: .floating).padding(.bottom, 10).allowsHitTesting(false)
-            }
+            VStack(spacing: 10) {
+                if (self.appState.scheduleUpdateStyle == .floating) {
+                    ScheduleUpdateBanner(update: self.appState.scheduleUpdate, style: .floating).allowsHitTesting(false)
+                }
+                ActiveTripCard()
+            }.padding(.bottom, 10)
         }.onChange(of: self.scenePhase) {phase in
             if (phase == .active) {
                 self.appState.refreshLocation()

@@ -16,19 +16,23 @@ struct TripLiveActivity: Widget {
             let moment = TripMoment(context)
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    Label(moment.title, systemImage: moment.symbol).font(.headline).foregroundColor(moment.tint).lineLimit(2)
+                    // Next to the camera there is only room for a few words. The station gets a line of its own
+                    Label(moment.lead, systemImage: moment.symbol).font(.subheadline.bold()).foregroundColor(moment.tint).lineLimit(1).minimumScaleFactor(0.7).padding(.leading, IslandInset.side).padding(.top, IslandInset.top)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    TripCountdown(moment: moment)
+                    TripCountdown(moment: moment).padding(.trailing, IslandInset.side).padding(.top, IslandInset.top)
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    TripFooter(moment: moment)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(moment.place).font(.headline).lineLimit(1).minimumScaleFactor(0.7)
+                        TripFooter(moment: moment)
+                    }.padding(.horizontal, IslandInset.side).padding(.bottom, IslandInset.bottom)
                 }
             } compactLeading: {
                 Image(systemName: moment.symbol).foregroundColor(moment.tint)
             } compactTrailing: {
                 if let target = moment.target {
-                    Countdown(target).multilineTextAlignment(.trailing).frame(maxWidth: 48).foregroundColor(moment.tint)
+                    Countdown(target).foregroundColor(moment.tint)
                 }
             } minimal: {
                 Image(systemName: moment.symbol).foregroundColor(moment.tint)
@@ -49,7 +53,15 @@ struct TripMoment {
         self.isStale = context.isStale
     }
     private var leg: TripAttributes.Leg? {
+        // Someone can be on another train than when this started. Older servers don't say which
+        if let destination = self.status.destination {
+            return TripAttributes.Leg(destination: destination, color: self.status.color, from: self.status.from ?? "", to: self.status.to ?? "")
+        }
         return self.attributes.leg(of: self.status)
+    }
+    /// Whether to ask if they got on.
+    var isAsking: Bool {
+        return self.status.isUnsure == true && self.status.problem == nil
     }
     /// Without updates, a train that should have left by now probably has.
     var isRiding: Bool {
@@ -72,12 +84,17 @@ struct TripMoment {
         return self.status.problem != nil ? .yellow : Color(line: self.leg?.color)
     }
     var title: String {
+        return self.status.phase == .arrived || self.isRiding ? "\(self.lead) \(self.place)" : self.place
+    }
+    /// What to do, without where.
+    var lead: String {
+        return self.status.phase == .arrived ? "Arrived at" : self.isRiding ? (self.status.stopsLeft <= 1 ? "Next stop" : "Get off at") : self.status.phase == .changing ? "Change to" : "Take the"
+    }
+    var place: String {
         if (self.status.phase == .arrived) {
-            return "Arrived at \(self.attributes.destination)"
-        } else if (self.isRiding) {
-            return "Get off at \(self.leg?.to ?? "")"
+            return self.attributes.destination
         }
-        return "\(self.leg?.destination ?? "") train"
+        return self.isRiding ? self.leg?.to ?? "" : "\(self.leg?.destination ?? "") train"
     }
     var detail: String {
         switch self.status.problem {
@@ -104,7 +121,7 @@ struct TripMoment {
             }
             return parts.joined(separator: " · ")
         case .riding:
-            return self.status.stopsLeft <= 1 ? "This is the next stop" : "Next stop \(self.status.nextStop ?? "") · \(self.status.stopsLeft) stops left"
+            return self.status.stopsLeft <= 1 ? "Get off at the next stop" : "Next stop \(self.status.nextStop ?? "") · \(self.status.stopsLeft) stops left"
         case .arrived:
             return "Your trip is over"
         }
@@ -114,7 +131,8 @@ struct TripMoment {
         return self.status.phase == .arrived ? nil : self.isRiding ? self.status.arrives : self.status.departs
     }
     var caption: String {
-        return self.isRiding ? "arrives in" : "leaves in"
+        let isNow = Double(self.target ?? 0) - Date.now.timeIntervalSince1970 < 60
+        return (self.isRiding ? "arrives" : "leaves") + (isNow ? "" : " in")
     }
 }
 
@@ -137,7 +155,16 @@ private struct TripFooter: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(self.moment.detail).font(.subheadline).lineLimit(1).minimumScaleFactor(0.8)
+            if #available(iOS 17.0, *), self.moment.isAsking {
+                HStack {
+                    Text("Did you get on?").font(.subheadline).lineLimit(1).minimumScaleFactor(0.8)
+                    Spacer()
+                    Button("Yes", intent: TripAnswer(isOnTrain: true))
+                    Button("Missed it", intent: TripAnswer(isOnTrain: false))
+                }.font(.subheadline.bold()).buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small).tint(.white)
+            } else {
+                Text(self.moment.detail).font(.subheadline).lineLimit(1).minimumScaleFactor(0.8)
+            }
             if (self.moment.isRiding && self.status.departs < self.status.arrives) {
                 ProgressView(timerInterval: Date(timeIntervalSince1970: TimeInterval(self.status.departs))...Date(timeIntervalSince1970: TimeInterval(self.status.arrives)), countsDown: false, label: { EmptyView() }, currentValueLabel: { EmptyView() }).tint(self.moment.tint)
             }

@@ -32,8 +32,10 @@ final class LiveUpdates: ObservableObject {
     /// - Parameter plan: the trip that is still going, if there is one.
     func resume(plan: LiveTripPlan?) {
         for activity in Activity<TripAttributes>.activities where activity.activityState != .dismissed {
-            if let plan = plan, activity.attributes == TripAttributes(plan) {
-                self.follow(activity, request: { LiveRequest(token: $0, isDevelopment: LiveServer.isDevelopment, trip: plan) })
+            // Its trains can have changed since it started, but not where it goes
+            if let plan = plan, activity.attributes.destination == plan.to.name {
+                self.tripPlan = plan
+                self.follow(activity, request: self.tripRequest(plan))
             } else {
                 Task {
                     await self.end(activity, with: nil)
@@ -54,17 +56,84 @@ final class LiveUpdates: ObservableObject {
     
     func start(_ plan: LiveTripPlan, status: LiveTripStatus) async {
         await self.endTrips(with: nil)
-        self.start(TripAttributes(plan), content: Self.content(status), request: { LiveRequest(token: $0, isDevelopment: LiveServer.isDevelopment, trip: plan) })
+        self.tripPlan = plan
+        self.start(TripAttributes(plan), content: Self.content(status), request: self.tripRequest(plan))
     }
-    func update(_ status: LiveTripStatus) async {
-        for activity in Activity<TripAttributes>.activities where activity.activityState == .active || activity.activityState == .stale {
-            guard status.change(from: activity.content.state) != .none || activity.activityState == .stale else {
+    /// - Parameter notice: something to alert someone about, even if nothing else changed.
+    func update(_ status: LiveTripStatus, notice: LiveNotice? = nil) async {
+        for activity in self.trips {
+            let isNow = LiveCountdown.isNewlyNow(status.target, shown: self.shown[activity.id] ?? 0, at: Int(Date.now.timeIntervalSince1970))
+            guard notice != nil || isNow || status.change(from: activity.content.state) != .none || activity.activityState == .stale else {
                 continue
             }
-            await activity.update(self.lasting(Self.content(status), for: activity.id))
+            self.shown[activity.id] = Int(Date.now.timeIntervalSince1970)
+            await activity.update(self.lasting(Self.content(status), for: activity.id), alertConfiguration: notice.map({ AlertConfiguration(title: "\($0.title)", body: "\($0.body)", sound: .default) }))
         }
     }
+    private var trips: [Activity<TripAttributes>] {
+        return Activity<TripAttributes>.activities.filter({ $0.activityState == .active || $0.activityState == .stale })
+    }
+    /// When each Live Activity was last updated from here.
+    private var shown: [String: Int] = [:]
+    var hasTrip: Bool {
+        return !self.trips.isEmpty
+    }
+    /// Whether the server is updating the trip.
+    var isTripServed: Bool {
+        return self.trips.contains(where: { self.registrations[$0.id] != nil })
+    }
+    /// Whether the trip on the Lock Screen is already this far along, such as when the server was first.
+    func shows(_ status: LiveTripStatus) -> Bool {
+        return self.trips.contains(where: {activity in
+            let state = activity.content.state
+            return status.change(from: state) != .big && state.stopsLeft <= status.stopsLeft && abs(state.late - status.late) < 60
+        })
+    }
+    /// What the server should be following. A Live Activity can outlast a few of these.
+    private var tripPlan: LiveTripPlan? = nil
+    private var isTripUnsent = false
+    /// Whether the app says when to get off. Nil until that is known.
+    private var isAlertedByApp: Bool? = nil
+    func setAlertedByApp(_ isAlerted: Bool) {
+        guard self.isAlertedByApp != isAlerted, let plan = self.tripPlan else {
+            return
+        }
+        self.isAlertedByApp = isAlerted
+        self.changeTrip(plan)
+    }
+    private var sending: Task<Void, Never>? = nil
+    private func tripRequest(_ plan: LiveTripPlan) -> (String) -> LiveRequest {
+        return {[weak self] token in LiveRequest(token: token, isDevelopment: LiveServer.isDevelopment, trip: self?.tripPlan ?? plan, isAlertedByApp: self?.isAlertedByApp) }
+    }
+    /// Has the server follow other trains.
+    func changeTrip(_ plan: LiveTripPlan) {
+        self.tripPlan = plan
+        self.isTripUnsent = true
+        self.sendTrip()
+    }
+    /// Tries to tell the server about the last change, if that hasn't worked yet.
+    func sendTrip() {
+        guard self.isTripUnsent, self.sending == nil, let plan = self.tripPlan, let server = LiveServer.shared, let activity = self.trips.first, let token = activity.pushToken else {
+            return
+        }
+        self.sending = Task {
+            // The server replaces what it had for the same token
+            if let id = try? await server.start(self.tripRequest(plan)(Self.text(token))) {
+                self.registrations[activity.id] = id
+                self.isTripUnsent = self.tripPlan != plan
+            }
+            self.sending = nil
+        }
+    }
+    /// Waits for that, for when the app is about to be paused.
+    func finishSending() async {
+        await self.sending?.value
+        self.sendTrip()
+        await self.sending?.value
+    }
     func endTrips(with status: LiveTripStatus?) async {
+        self.tripPlan = nil
+        self.isTripUnsent = false
         for activity in Activity<TripAttributes>.activities {
             await self.end(activity, with: status.map({ ActivityContent(state: $0, staleDate: nil) }))
         }
@@ -103,7 +172,7 @@ final class LiveUpdates: ObservableObject {
         return ActivityContent(state: status, staleDate: next.map({ max($0, .now) + 30 }), relevanceScore: 50)
     }
     private static func request(for attributes: StationAttributes) -> (String) -> LiveRequest {
-        return { LiveRequest(token: $0, isDevelopment: LiveServer.isDevelopment, station: .init(station: attributes.station, direction: attributes.direction)) }
+        return { LiveRequest(token: $0, isDevelopment: LiveServer.isDevelopment, station: .init(station: attributes.station, direction: attributes.direction, trains: attributes.trains)) }
     }
     
     // MARK: Both
@@ -145,7 +214,7 @@ final class LiveUpdates: ObservableObject {
                         // iOS often gives the same one a few times
                         var known: Data? = nil
                         for await token in activity.pushTokenUpdates where token != known {
-                            if (await self.register(activity.id, token: token.map({ String(format: "%02x", $0) }).joined(), request: request)) {
+                            if (await self.register(activity.id, token: Self.text(token), request: request)) {
                                 known = token
                             }
                         }
@@ -162,6 +231,9 @@ final class LiveUpdates: ObservableObject {
                 }
             }
         }
+    }
+    private static func text(_ token: Data) -> String {
+        return token.map({ String(format: "%02x", $0) }).joined()
     }
     private func register(_ id: String, token: String, request: (String) -> LiveRequest) async -> Bool {
         guard let server = LiveServer.shared else {

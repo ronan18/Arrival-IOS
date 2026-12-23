@@ -15,35 +15,35 @@ struct StationLiveActivity: Widget {
                 HStack {
                     Text(context.attributes.name).font(.headline).lineLimit(1)
                     Spacer()
-                    if let direction = context.attributes.direction {
-                        Text(direction == .north ? "Northbound" : "Southbound").font(.caption).opacity(0.8)
+                    if let filter = context.attributes.filter {
+                        Text(filter).font(.caption).lineLimit(1).opacity(0.8)
                     }
                 }
                 StationTrains(trains: context.trains)
-            }.padding().activityBackgroundTint(Color.black.opacity(0.75)).activitySystemActionForegroundColor(.white).foregroundColor(.white).widgetURL(LiveLink.station(context.attributes.station))
+            }.padding().activityBackgroundTint(Color.black.opacity(0.75)).activitySystemActionForegroundColor(.white).foregroundColor(.white).widgetURL(LiveLink.station(context.attributes.station, to: context.attributes.to))
         } dynamicIsland: {context in
             let next = context.trains.first
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    Text(context.attributes.name).font(.headline).lineLimit(1)
+                    Text(context.attributes.name).font(.headline).lineLimit(1).minimumScaleFactor(0.7).padding(.leading, IslandInset.side).padding(.top, IslandInset.top)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    if let direction = context.attributes.direction {
-                        Text(direction == .north ? "Northbound" : "Southbound").font(.caption)
+                    if let filter = context.attributes.filter {
+                        Text(filter).font(.caption).lineLimit(1).minimumScaleFactor(0.7).padding(.trailing, IslandInset.side).padding(.top, IslandInset.top)
                     }
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    StationTrains(trains: context.trains)
+                    StationTrains(trains: context.trains).padding(.horizontal, IslandInset.side).padding(.bottom, IslandInset.bottom)
                 }
             } compactLeading: {
                 Image(systemName: "tram.fill").foregroundColor(Color(line: next?.color))
             } compactTrailing: {
                 if let next = next {
-                    Countdown(next.departs).multilineTextAlignment(.trailing).frame(maxWidth: 48).foregroundColor(Color(line: next.color))
+                    Countdown(next.departs).foregroundColor(Color(line: next.color))
                 }
             } minimal: {
                 Image(systemName: "tram.fill").foregroundColor(Color(line: next?.color))
-            }.widgetURL(LiveLink.station(context.attributes.station))
+            }.widgetURL(LiveLink.station(context.attributes.station, to: context.attributes.to))
         }
     }
 }

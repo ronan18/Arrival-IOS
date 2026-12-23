@@ -39,12 +39,24 @@ struct StationAttributes: ActivityAttributes, Hashable {
     let station: String
     let name: String
     let direction: LiveDirection?
+    /// Where someone is going, if they chose that, and the trains their trips start with. Only those are shown.
+    var to: String? = nil
+    var toName: String? = nil
+    var trains: [String]? = nil
+    
+    /// What it only shows some of the trains for, such as "Northbound" or "to Fruitvale".
+    var filter: String? {
+        if let name = self.toName {
+            return "to \(name)"
+        }
+        return self.direction.map({ $0 == .north ? "Northbound" : "Southbound" })
+    }
 }
 
 /// Where tapping a Live Activity goes.
 enum LiveLink {
     static let trip = URL(string: "arrival://trip")!
-    static func station(_ id: String) -> URL {
-        return URL(string: "arrival://station/\(id)") ?? URL(string: "arrival://station")!
+    static func station(_ id: String, to: String?) -> URL {
+        return URL(string: "arrival://station/\(id)" + (to.map({ "?to=\($0)" }) ?? "")) ?? URL(string: "arrival://station")!
     }
 }

@@ -53,7 +53,7 @@ public class ArrivalDataManager {
     
     /// Predictions soon stop being live, but a late train is usually still late a while after. Older than that, they
     /// are worse than none.
-    private var recentRealtime: RealtimeUpdates? {
+    var recentRealtime: RealtimeUpdates? {
         return self.realtime.flatMap({ Self.isUsable($0.day) ? $0 : nil })
     }
     /// Whether BART made its predictions recently enough to call them live.
@@ -193,7 +193,7 @@ public class ArrivalDataManager {
         waiting.forEach({ $0.resume() })
     }
     /// The whole schedule. Waits for it if only one station's trains have loaded.
-    private func wholeSchedule() async -> ArrivalGTFSCore? {
+    func wholeSchedule() async -> ArrivalGTFSCore? {
         await withCheckedContinuation({continuation in
             let isReady = self.scheduleLock.withLock {
                 if (self.boardStation == nil) {
@@ -296,7 +296,7 @@ public class ArrivalDataManager {
             return Arrival(type: .train(.init(stopTime: time, trip: trip, route: route)))
         }
     }
-    public func tripPlans(from: Stop, to: Stop, time: TripTime) async -> [Arrival] {
+    public func tripPlans(from: Stop, to: Stop, time: TripTime, count: Int = 5) async -> [Arrival] {
         guard let schedule = await self.wholeSchedule() else {
             return []
         }
@@ -304,11 +304,11 @@ public class ArrivalDataManager {
         let realtime = self.recentRealtime
         switch time.type {
         case .now:
-            paths = await schedule.findPaths(from: from, to: to, at: .now, realtime: realtime)
+            paths = await schedule.findPaths(from: from, to: to, at: .now, count: count, realtime: realtime)
         case .leave:
-            paths = await schedule.findPaths(from: from, to: to, at: max(time.time, .now), realtime: realtime)
+            paths = await schedule.findPaths(from: from, to: to, at: max(time.time, .now), count: count, realtime: realtime)
         case .arrive:
-            paths = await schedule.findPaths(from: from, to: to, arriveBy: time.time, realtime: realtime)
+            paths = await schedule.findPaths(from: from, to: to, arriveBy: time.time, count: count, realtime: realtime)
         }
         return paths.compactMap {connections in
             guard connections.count > 0 else {

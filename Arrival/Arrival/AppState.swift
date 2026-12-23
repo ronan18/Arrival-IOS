@@ -590,29 +590,65 @@ public class AppState: ObservableObject {
             }
             if let station = ArrivalDataManager.shared.stations.byStopID(link.lastPathComponent) {
                 await self.open(station)
+                let to = URLComponents(url: link, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "to" })?.value
+                if let to = to, let destination = ArrivalDataManager.shared.stations.byStopID(to) {
+                    await self.setToStation(destination)
+                }
             }
         default:
             return
         }
     }
-    /// Puts the next trains here on the Lock Screen, in the chosen direction.
+    /// Whether there are trains to put on the Lock Screen. Live Activities don't last long enough for trips much later.
+    var canStartStationActivity: Bool {
+        guard self.toStation != nil else {
+            return !self.arrivals.isEmpty
+        }
+        return self.arrivals.contains(where: {arrival in
+            guard case .tripPlan(let trip) = arrival.type, let first = trip.connections.first else {
+                return false
+            }
+            return first.expectedStartTime.timeIntervalSinceNow < 2 * 60 * 60
+        })
+    }
+    /// Puts the next trains here on the Lock Screen: the ones that trips to the destination start with, or else the ones in
+    /// the chosen direction.
     func startStationActivity() async {
         guard let station = self.fromStation else {
             return
         }
-        let direction = self.directionFilter
-        let status = await ArrivalDataManager.shared.liveStation(station, direction: direction)
-        await LiveUpdates.shared.start(StationAttributes(station: station.stopId, name: station.shortName, direction: direction?.live), status: status)
+        await self.startStationActivity(at: station, to: self.toStation, time: self.timeConfig)
+    }
+    private func startStationActivity(at station: Stop, to: Stop?, time: TripTime) async {
+        let manager = ArrivalDataManager.shared
+        guard let to = to else {
+            let direction = self.directionFilter
+            await LiveUpdates.shared.start(StationAttributes(station: station.stopId, name: station.shortName, direction: direction?.live), status: await manager.liveStation(station, direction: direction))
+            return
+        }
+        let trains = await manager.firstTrains(from: station, to: to, time: time)
+        await LiveUpdates.shared.start(StationAttributes(station: station.stopId, name: station.shortName, direction: nil, to: to.stopId, toName: to.shortName, trains: trains), status: await manager.liveStation(station, trains: trains))
     }
     private var stationActivityTurn: Task<Void, Never>? = nil
-    /// Has this station's Live Activity follow the chosen direction. What one is about can't change, so it starts over.
+    /// Has this station's Live Activity follow the chosen direction, destination and time. What one is about can't change,
+    /// so it starts over.
     private func turnStationActivity() {
         let previous = self.stationActivityTurn
         self.stationActivityTurn = Task {
             // One at a time, so that switching quickly doesn't leave two of them
             await previous?.value
-            guard let shown = LiveUpdates.shared.station, shown.station == self.fromStation?.stopId, shown.direction != self.directionFilter?.live else {
+            guard let shown = LiveUpdates.shared.station, let station = self.fromStation, shown.station == station.stopId else {
                 return
+            }
+            if let to = self.toStation {
+                let trains = await ArrivalDataManager.shared.firstTrains(from: station, to: to, time: self.timeConfig)
+                guard shown.to != to.stopId || shown.trains != trains else {
+                    return
+                }
+            } else {
+                guard shown.to != nil || shown.direction != self.directionFilter?.live else {
+                    return
+                }
             }
             await self.startStationActivity()
         }
@@ -621,7 +657,11 @@ public class AppState: ObservableObject {
         guard let shown = LiveUpdates.shared.station, let station = ArrivalDataManager.shared.stations.byStopID(shown.station) else {
             return
         }
-        await LiveUpdates.shared.update(await ArrivalDataManager.shared.liveStation(station, direction: shown.direction?.train))
+        guard let trains = shown.trains else {
+            await LiveUpdates.shared.update(await ArrivalDataManager.shared.liveStation(station, direction: shown.direction?.train))
+            return
+        }
+        await LiveUpdates.shared.update(await ArrivalDataManager.shared.liveStation(station, trains: trains))
     }
     /// Opens the list of stations to leave from, already searching.
     func search(for text: String) {
@@ -680,12 +720,14 @@ public class AppState: ObservableObject {
         if (station == nil) {
             self.timeConfig = TripTime(type: .now)
         }
+        self.turnStationActivity()
         await self.cycle()
         await self.logDestination()
         await self.updateStationSuggestions()
     }
     func setTripTime(_ time: TripTime) async {
         self.timeConfig = time
+        self.turnStationActivity()
         self.arrivals = []
         self.lastServerFetch = .distantPast
         await self.cycle()

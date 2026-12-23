@@ -38,7 +38,7 @@ struct StationLiveButton: View {
                     // White behind it while it's on, without moving the icons beside it
                     RoundedRectangle(cornerRadius: 7).fill(.white).padding(-4).opacity(self.isOn ? 1 : 0)
                 }
-            }.disabled(self.appState.arrivals.isEmpty).accessibilityLabel("Next trains on Lock Screen").accessibilityValue(self.isOn ? "on" : "off")
+            }.disabled(!self.isOn && !self.appState.canStartStationActivity).accessibilityLabel("Next trains on Lock Screen").accessibilityValue(self.isOn ? "on" : "off")
         }
     }
 }
