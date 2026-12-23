@@ -9,7 +9,7 @@ import SwiftUI
 
 @main
 struct ArrivalApp: App {
-    @ObservedObject var appState = AppState()
+    @StateObject private var appState = AppState()
     var body: some Scene {
         WindowGroup {
             ContentView().environmentObject(appState)

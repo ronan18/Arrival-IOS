@@ -16,6 +16,9 @@ struct TrainArrivalFullView: View {
     @State var loading = true
     @State var timeDisplayMode: TimeDisplayType = .etd
     var train: Train
+    private var serviceDay: Date {
+        return self.selected?.serviceDay ?? .now
+    }
     var body: some View {
         NavigationView {
             ScrollView {
@@ -37,15 +40,15 @@ struct TrainArrivalFullView: View {
                         ForEach(self.tripStopTimes) {time in
                             VStack {
                                 HStack {
-                                    Text(ArrivalDataManager.shared.stations.byStopID(time.stopId)?.stopName ?? "").font(.headline)
+                                    Text(ArrivalDataManager.shared.stations.byStopID(time.stopId)?.shortName ?? "").font(.headline)
                                     Spacer()
-                                    if(self.appState.realtimeStopTimes[time.id] != nil) {
+                                    if(self.appState.realtime(time.id, on: self.serviceDay) != nil) {
                                         
-                                        Image(systemName: "wifi").font(.system(size: 9))
+                                        LiveBadge()
                                     }
                                     HStack {
                                        
-                                        TimeDisplayText((Date(bartTime: time.arrivalTime) + TimeInterval(self.appState.realtimeStopTimes[time.id]?.arrival.delay ?? 0)), mode: self.timeDisplayMode)
+                                        TimeDisplayText(Date(bartTime: time.arrivalTime, on: self.serviceDay) + (self.appState.realtime(time.id, on: self.serviceDay)?.arrival ?? 0), mode: self.timeDisplayMode)
                                     }.onTapGesture(perform: {
                                         withAnimation {
                                             self.timeDisplayMode = self.timeDisplayMode == .etd ? .timeTill : .etd
@@ -73,11 +76,13 @@ struct TrainArrivalFullView: View {
                 }
             }.onChange(of: self.selected, perform: {val in
                 self.loading = true
-                var data: [StopTime] = []
                 self.tripStopTimes = []
                 Task {
-                    data = await ArrivalDataManager.shared.stopTimes(for: self.selected?.tripId ?? "")
-                    print(data.count, "in app")
+                    let data = await ArrivalDataManager.shared.stopTimes(for: val?.tripId ?? "")
+                    guard val?.id == self.selected?.id else {
+                        // Another train was chosen while this was loading
+                        return
+                    }
                     withAnimation {
                         self.loading = false
                         self.tripStopTimes = data.filter({time in
@@ -106,7 +111,7 @@ struct TrainViewHeader: View {
                     Text(self.train.direction).font(.headline).lineLimit(1)
                     Spacer()
                 }
-                Text(ArrivalDataManager.shared.stations.byStopID(train.stopTime.stopId)?.stopName ?? "")
+                Text(ArrivalDataManager.shared.stations.byStopID(train.stopTime.stopId)?.shortName ?? "")
             }.padding(.horizontal)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack {
@@ -127,18 +132,18 @@ struct TrainViewHeader: View {
                                 }) {
                                     HStack {
                                         
-                                        TimeDisplayText(Date(bartTime: dispTrain.stopTime.arrivalTime) + TimeInterval(self.appState.realtimeStopTimes[dispTrain.stopTime.id]?.arrival.delay ?? 0),mode: .timeTill)
+                                        TimeDisplayText(self.appState.departure(of: arrival), mode: .timeTill)
                                         
-                                        if(self.appState.realtimeStopTimes[dispTrain.stopTime.id] != nil) {
+                                        if(self.appState.realtime(dispTrain.stopTime.id, on: dispTrain.stopTime.serviceDay ?? .now) != nil) {
                                             
                                             // Text(String(self.appState.realtimeStopTimes[train.stopTime.id]?.arrival.delay ?? 0)).font(.system(size: 9))
-                                            Image(systemName: "wifi").font(.system(size: 9))
+                                            LiveBadge()
                                         }
                                         
-                                    }.padding(.vertical, 5).padding(.horizontal, 10).frame(width: 85).cornerRadius(10).background(dispTrain.stopTime == self.selected ? Color(bartColor: self.train.route.routeColor) : Color("CardBG")).overlay(
+                                    }.padding(.vertical, 5).padding(.horizontal, 10).frame(width: 85).cornerRadius(10).background(dispTrain.stopTime.id == self.selected?.id ? Color(bartColor: self.train.route.routeColor) : Color("CardBG")).overlay(
                                         RoundedRectangle(cornerRadius: CGFloat(10.0)).stroke(Color(bartColor: self.train.route.routeColor), lineWidth:3)
                                     ).cornerRadius(10.0)
-                                }.foregroundColor(.black)
+                                }.foregroundColor(dispTrain.stopTime.id == self.selected?.id ? .black : Color("TextColor"))
                                 
                                 
                             default:

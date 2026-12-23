@@ -6,6 +6,7 @@
 //
 
 import SwiftUI
+import ArrivalCore
 
 struct FromStationChooser: View {
     @EnvironmentObject var appState: AppState
@@ -13,12 +14,7 @@ struct FromStationChooser: View {
     var body: some View {
         NavigationView {
             List {
-                ForEach(self.appState.stations.filter({station in
-                    guard search.count >= 1 else {
-                        return true
-                    }
-                    return station.stopName.lowercased().contains(search.lowercased())
-                })) {station in
+                ForEach(StationSearch.results(self.appState.fromStationSuggestions, for: self.search)) {station in
                     Button(action: {
                         Task {
                             self.appState.fromStationChooser = false
@@ -27,14 +23,16 @@ struct FromStationChooser: View {
                         }
                     }) {
                         
-                        StationCard(station: station).environmentObject(appState)
+                        StationCard(station: station, showTravelTime: self.appState.fromStationSuggestions.prefix(5).contains(station)).environmentObject(appState)
                     }.listRowSeparator(.hidden).listRowInsets(EdgeInsets()).padding(.vertical, 5)
                 }
-            }.padding(.horizontal).navigationTitle("From Station").searchable(text: self.$search).listStyle(.plain).navigationBarItems(trailing:Button(action: {
+            }.padding(.horizontal).navigationTitle("From Station").searchable(text: self.$search, placement: .navigationBarDrawer(displayMode: .always)).listStyle(.plain).navigationBarItems(trailing:Button(action: {
                 self.appState.fromStationChooser = false
             }) {
                 Text("Close").foregroundColor(Color("TextColor"))
             }).navigationBarTitleDisplayMode(.large)
+        }.onAppear {
+            self.appState.refreshLocation(askPermission: true)
         }
     }
 }

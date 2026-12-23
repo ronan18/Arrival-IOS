@@ -12,212 +12,393 @@ import ArrivalGTFS
 public class ArrivalDataManager {
     public static let shared = ArrivalDataManager()
     
-    private var disk = ArrivalDiskManager()
-    private var api = ArrivalAPIManager()
-    public var rt = RTManager()
+    /// Keeps the schedule on this device up to date, straight from BART.
+    private let feed: GTFSFeedStore
+    public let rt: RTManager
     
-    public var rtUpdateHandler: ()->() = {}
+    /// Called on the main thread when there are new predictions, or when the old ones are no longer worth showing.
+    public var rtUpdateHandler: @MainActor (RealtimeState)->() = {_ in }
+    /// Called on the main thread after every attempt to get predictions.
+    public var rtSourceHandler: @MainActor (RealtimeSource)->() = {_ in }
     
-    public var stations: StationsDB = StationsDB(from: [])
-    
-    public var realtimeStopTimes: [String: TransitRealtime_TripUpdate.StopTimeUpdate] = [:]
-    public var realtimeTrips: [String: Trip] = [:]
-    
-    public var tripDoesntExistCache: [String: Int] = [:]
-    
- //   private var stopTimesforTrip:[String: [StopTime]] = [:]
-    private var localStopTimes: StopTimesDB = StopTimesDB(from: [])
-    private var localTrips: TripsDB = TripsDB(from: [], stopTimes: [])
-    private var localRoutes: RoutesDB = RoutesDB(from: [], trips: TripsDB(from: [], stopTimes: []), stations: StationsDB(from: []))
-    private var calendar: GTFSCalendarDB = GTFSCalendarDB(from: [])
-    
-    private init(localStations: StationsDB, localStopTimes: StopTimesDB, localTrips: TripsDB, localRoutes: RoutesDB) {
-        self.stations = localStations
-        self.localStopTimes = localStopTimes
-        self.localTrips = localTrips
-        self.localRoutes = localRoutes
+    public var stations: StationsDB {
+        return self.schedule?.db.stations ?? StationsDB(from: [])
     }
-    private init() {
-        
+    
+    private let scheduleLock = NSLock()
+    private var currentSchedule: ArrivalGTFSCore? = nil
+    /// The schedule in use. It is replaced, never changed, so it is safe to read from any task.
+    private var schedule: ArrivalGTFSCore? {
+        get { self.scheduleLock.withLock { self.currentSchedule } }
+        set { self.scheduleLock.withLock { self.currentSchedule = newValue } }
     }
-    public func loadData() async {
-        self.rt.setHandler(handle: self.handleRTUpdate(_:))
-        self.stations = disk.stationsDB()
-        if (self.stations.all.count == 0) {
-            do {
-            let db = try await self.api.stationsDB()
-                print("fetched from api")
-                self.stations = db
-                self.disk.updateStationsDB(db)
-            } catch {
-                print("error", error)
+    
+    /// The only station whose trains are in the schedule so far, or nil once all of it is there.
+    private var boardStation: String? = nil
+    private var waitingForSchedule: [CheckedContinuation<Void, Never>] = []
+    
+    private var currentRealtime: RealtimeUpdates? = nil
+    /// What trips are planned around. Replaced as a whole, like the schedule.
+    private var realtime: RealtimeUpdates? {
+        get { self.scheduleLock.withLock { self.currentRealtime } }
+        set { self.scheduleLock.withLock { self.currentRealtime = newValue } }
+    }
+    
+    /// Predictions soon stop being live, but a late train is usually still late a while after. Older than that, they
+    /// are worse than none.
+    private var recentRealtime: RealtimeUpdates? {
+        return self.realtime.flatMap({ Self.isUsable($0.day) ? $0 : nil })
+    }
+    private static func isUsable(_ predicted: Date) -> Bool {
+        return predicted.timeIntervalSinceNow > -30 * 60
+    }
+    /// What BART sent last, to go through again when there is more of the schedule to match it with.
+    private var lastFeed: TransitRealtime_FeedMessage? = nil
+    private var realtimeUpdate: Task<Void, Never>? = nil
+    private var lastRealtimeUpdate = Date.distantPast
+    
+    /// Gets BART's latest predictions. Works before the schedule has loaded.
+    public func updateRealtime() async {
+        let update: Task<Void, Never>? = self.scheduleLock.withLock {
+            if let update = self.realtimeUpdate {
+                return update
             }
+            // They were only just updated
+            guard self.lastRealtimeUpdate.timeIntervalSinceNow < -5 else {
+                return nil
+            }
+            self.realtimeUpdate = Task {
+                await self.fetchRealtime()
+                self.scheduleLock.withLock {
+                    self.realtimeUpdate = nil
+                }
+            }
+            return self.realtimeUpdate
         }
+        await update?.value
+    }
+    private func fetchRealtime() async {
+        let result = await self.rt.update()
+        // Not the predictions in use, because those might still be waiting for the schedule
+        let made: Date? = self.scheduleLock.withLock {
+            if (result == .updated) {
+                self.lastRealtimeUpdate = .now
+            }
+            return self.lastFeed.map(Self.madeAt)
+        }
+        // Without a connection the last ones stay, until they are too old
+        if (self.realtime != nil && self.recentRealtime == nil) {
+            self.realtime = nil
+            await self.rtUpdateHandler(RealtimeState())
+        }
+        await self.rtSourceHandler(Self.source(after: result, saved: made.flatMap({ Self.isUsable($0) ? $0 : nil })))
+    }
+    /// BART says when it made its predictions, which can be a while ago if something is wrong on its side.
+    private static func madeAt(_ feed: TransitRealtime_FeedMessage) -> Date {
+        return feed.header.hasTimestamp ? min(Date(timeIntervalSince1970: TimeInterval(feed.header.timestamp)), .now) : .now
+    }
+    private static func source(after result: RealtimeResult, saved: Date?) -> RealtimeSource {
+        let age = saved.map({ -$0.timeIntervalSinceNow }) ?? .infinity
+        switch result {
+        case .offline:
+            return .offline(saved: saved)
+        case .updated:
+            // BART can answer with predictions it made a while ago
+            return age < 5 * 60 ? .live : .unavailable(saved: saved)
+        case .failed:
+            // One failure isn't worth mentioning
+            return age < 90 ? .live : .unavailable(saved: saved)
+        }
+    }
+    /// Starts with the predictions from the last time there was a connection, until there are new ones.
+    public func useSavedRealtime() async {
+        await self.rt.useSaved()
+    }
+    
+    private static var scheduleDirectory: URL {
+        return self.sharedDirectory.appendingPathComponent("Schedule", isDirectory: true)
+    }
+    /// Where Arrival's own files are kept.
+    static var sharedDirectory: URL {
+        let files = FileManager.default
+        return files.containerURL(forSecurityApplicationGroupIdentifier: "group.com.ronanfuruta.arrival")
+            ?? files.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    }
+    
+    /// The app uses `shared`. Tests make their own, so they don't get in its way.
+    init(directory: URL = ArrivalDataManager.scheduleDirectory, realtime: RTManager = RTManager(directory: ArrivalDataManager.sharedDirectory.appendingPathComponent("Live", isDirectory: true))) {
+        self.feed = GTFSFeedStore(directory: directory)
+        self.rt = realtime
+        self.rt.setHandler(handle: {[weak self] feed in
+            await self?.handleRTUpdate(feed)
+        })
+    }
+    /// - Parameter station: the only station whose trains are in it, or nil if it is the whole schedule.
+    private func setSchedule(_ db: GTFSDB, onlyFor station: String? = nil) async {
+        let schedule = ArrivalGTFSCore(db: db)
+        // Enough to fill the screen when only one direction is shown
+        schedule.defaultResultLength = 30
+        let (waiting, feed) = self.scheduleLock.withLock {
+            self.currentSchedule = schedule
+            self.boardStation = station
+            let waiting = station == nil ? self.waitingForSchedule : []
+            if (station == nil) {
+                self.waitingForSchedule = []
+            }
+            return (waiting, self.lastFeed)
+        }
+        if let feed = feed {
+            await self.handleRTUpdate(feed)
+        }
+        waiting.forEach({ $0.resume() })
+    }
+    /// The whole schedule. Waits for it if only one station's trains have loaded.
+    private func wholeSchedule() async -> ArrivalGTFSCore? {
+        await withCheckedContinuation({continuation in
+            let isReady = self.scheduleLock.withLock {
+                if (self.boardStation == nil) {
+                    return true
+                }
+                self.waitingForSchedule.append(continuation)
+                return false
+            }
+            if (isReady) {
+                continuation.resume()
+            }
+        })
+        return self.schedule
+    }
+    /// Loads only one station's trains, to have something to show while `loadData()` does the rest.
+    /// - Parameter station: picks one of the stations.
+    /// - Returns: that station, or nil if this isn't possible yet, such as the first time the app opens.
+    public func loadBoard(for station: @escaping @Sendable ([Stop]) -> Stop?) async -> Stop? {
+        guard self.schedule == nil, let db = await self.feed.loadBoard(for: station), let chosen = station(db.stations.all) else {
+            return nil
+        }
+        await self.setSchedule(db, onlyFor: chosen.stopId)
+        return chosen
+    }
+    /// Loads the schedule saved on this device. Works offline.
+    public func loadData() async {
+        let db = await self.feed.load()
+        await self.setSchedule(db)
+        self.saveBoards(db)
         print("init with", self.stations.all.count)
     }
-    
-    public func route(id: String) async -> Route? {
-        guard self.localRoutes.byRouteID(id) == nil else {
-            return self.localRoutes.byRouteID(id)
+    /// Gets ready for `loadBoard(for:)` the next time the app opens.
+    private func saveBoards(_ db: GTFSDB) {
+        Task(priority: .utility) {
+            do {
+                try await self.feed.saveBoards(for: db)
+            } catch {
+                print("error saving boards", error)
+            }
         }
-        await self.downloadRoutes()
-        return self.localRoutes.byRouteID(id)
-       
     }
-    public func route(stopId: String) async -> [Route] {
-        guard self.localRoutes.byStopID(stopId) == nil else {
-            print("local route option")
-            return self.localRoutes.byStopID(stopId) ?? []
+    /// Downloads BART's latest schedule if there is a new one. Checks at most once an hour, so it can be called often.
+    /// - Parameter force: check now, even if it was checked in the last hour.
+    /// - Parameter onStage: called as the update moves along, from any thread.
+    /// - Returns: whether the schedule in use changed.
+    public func checkForUpdates(force: Bool = false, onStage: @escaping @Sendable (GTFSUpdateStage) -> Void) async throws -> Bool {
+        guard let db = try await self.feed.update(force: force, onStage: onStage) else {
+            return false
         }
-        print("needs to download routes")
-        await self.downloadRoutes()
-        print("downloaded routes now returning")
-        return self.localRoutes.byStopID(stopId) ?? []
-       
+        await self.setSchedule(db)
+        self.saveBoards(db)
+        print("schedule updated")
+        return true
+    }
+    /// What is stored on this device.
+    public func scheduleSummary() async -> ScheduleSummary? {
+        guard let db = await self.wholeSchedule()?.db, let status = await self.feed.status() else {
+            return nil
+        }
+        return ScheduleSummary(status: status, stations: db.stations.all.count, routes: db.routes.all.count, trips: db.trips.all.count, stopTimes: db.stopTimes.all.count)
+    }
+    
+    /// BART's color for a line, available right away.
+    public func routeColor(id: String) -> String? {
+        return self.schedule?.db.routes.byRouteID(id)?.routeColor
+    }
+    public func route(id: String) async -> Route? {
+        return self.schedule?.db.routes.byRouteID(id)
+    }
+    /// The lines at a station, available right away. Has one route for each color, rather than one for each direction.
+    public func lines(stopId: String) -> [Route] {
+        var colors: Set<String> = []
+        // Buses only stand in for trains now and then, so they aren't one of the station's lines
+        return (self.schedule?.db.routes.byStopID(stopId) ?? []).filter({ $0.routeType != .bus && colors.insert($0.routeColor ?? "").inserted })
     }
     
     public func trains(from station: Stop, at: Date) async -> [Arrival] {
-        do {
-            let result = try await self.api.trains(from: station, at: at)
-            return result.stopTimes.map {time in
-                self.localTrips.insert(result.trips[time.tripId]!, stopTimes: self.localStopTimes.all)
-                return Arrival(type: .train(.init(stopTime: time, trip: result.trips[time.tripId]!, route: result.routes[result.trips[time.tripId]!.routeId]!)))
-            }
-        } catch {
-            print(error)
+        let isLoaded = self.scheduleLock.withLock { self.boardStation == station.stopId }
+        guard let schedule = isLoaded ? self.schedule : await self.wholeSchedule() else {
             return []
         }
-    }
-    public func tripPlans(from: Stop, to: Stop, at: Date) async -> [Arrival] {
-        do {
-            let result = try await self.api.tripPlan(from: from, to: to, at: at)
-          //  self.localStopTimes.insert(result.stopTimes)
-            self.localStopTimes.insert(Array(result.stopTimes.values))
-            result.trips.values.forEach({trip in
-                self.localTrips.insert(trip, stopTimes: self.localStopTimes.all)
-            })
-            //self.localRoutes = RoutesDB(from: self.localRoutes.all + Array(result.routes.values), trips: self.localTrips, stations: self.stations)
-            return result.connections.compactMap {connection in
-                guard connection.count > 0 else {
-                    print("ERROR", connection)
-                    return nil
-                }
-                return Arrival(type: .tripPlan(.init(connections: connection)))
+        return await schedule.arrivals(for: station, at: at, realtime: self.recentRealtime).compactMap {time in
+            guard let trip = schedule.db.trips.byTripID(time.tripId), let route = schedule.db.routes.byRouteID(trip.routeId) else {
+                return nil
             }
-        } catch {
-            print(error)
+            return Arrival(type: .train(.init(stopTime: time, trip: trip, route: route)))
+        }
+    }
+    public func tripPlans(from: Stop, to: Stop, time: TripTime) async -> [Arrival] {
+        guard let schedule = await self.wholeSchedule() else {
             return []
+        }
+        let paths: [[Connection]]
+        let realtime = self.recentRealtime
+        switch time.type {
+        case .now:
+            paths = await schedule.findPaths(from: from, to: to, at: .now, realtime: realtime)
+        case .leave:
+            paths = await schedule.findPaths(from: from, to: to, at: max(time.time, .now), realtime: realtime)
+        case .arrive:
+            paths = await schedule.findPaths(from: from, to: to, arriveBy: time.time, realtime: realtime)
+        }
+        return paths.compactMap {connections in
+            guard connections.count > 0 else {
+                return nil
+            }
+            return Arrival(type: .tripPlan(.init(connections: connections)))
         }
     }
     public func trip(tripId: String) async -> Trip? {
-        if let local = self.localTrips.byTripID(tripId) {
-           // print("local trip exists")
-            return local
-        } else {
-            guard self.tripDoesntExistCache[tripId] ?? 0 <= 2 else {
-               // print("auto assume trip doesn't exist")
-                return nil
-            }
-            guard let trip = try? await self.api.trip(tripId: tripId).trip else {
-              //  print("api couldn't find trip")
-                self.tripDoesntExistCache[tripId] = (self.tripDoesntExistCache[tripId] ?? 0) + 1
-                return nil
-                
-            }
-           // print("api trip")
-            self.localTrips.insert(trip, stopTimes: self.localStopTimes.all)
-            return trip
-        }
-        
+        return await self.wholeSchedule()?.db.trips.byTripID(tripId)
     }
     public func stopTimes(for tripId: String) async -> [StopTime] {
-        print("getting stoptimes for", tripId)
-        if let times = self.localStopTimes.byTripID(tripId) {
-            print("stoptimes for \(tripId) local")
-            return times
-        } else {
-            do {
-                let times = try await self.api.stopTimes(for: tripId)
-                print(times.stopTimes.count)
-                self.localStopTimes.insert(times.stopTimes)
-               // self.stopTimesforTrip[tripId] = times.stopTimes
-                return times.stopTimes
-            } catch {
-                print(error)
-                return []
-            }
-        }
+        return await self.wholeSchedule()?.db.stopTimes.byTripID(tripId) ?? []
     }
     public func stopTime(by id: String) async -> StopTime? {
-        print("getting stopTime", id)
-        if let time = self.localStopTimes.byStopTimeID(id) {
-            print("stoptimes for \(id) local")
-            return time
-        } else {
-            do {
-                let time = try await self.api.stopTime(by: id)
-                print(time)
-                self.localStopTimes.insert(time.stopTime)
-              //  self.stopTimesforTrip[tripId] = times.stopTimes
-                return time.stopTime
-            } catch {
-                print(error)
-                return nil
-            }
-        }
+        return await self.wholeSchedule()?.db.stopTimes.byStopTimeID(id)
     }
-    public func downloadRoutes() async {
-        guard let all = try? await self.api.allRoutes() else {
-            return
+    
+    /// Finds the scheduled trip for a train that BART reports under a number that isn't in the schedule.
+    private static func scheduledTrip(for update: TransitRealtime_TripUpdate, in schedule: ArrivalGTFSCore) -> Trip? {
+        guard let stop = update.stopTimeUpdate.first(where: { $0.departure.time > 0 }) else {
+            return nil
         }
-        self.localRoutes = all.db
-        self.disk.updateRoutesDB(self.localRoutes)
+        let scheduled = Date(timeIntervalSince1970: TimeInterval(stop.departure.time) - TimeInterval(stop.departure.delay))
+        return schedule.trip(leaving: stop.stopID, around: scheduled)
     }
     
      func handleRTUpdate(_ feedMessage: TransitRealtime_FeedMessage) async {
-        self.realtimeTrips = [:]
-        self.realtimeStopTimes = [:]
          //print(feedMessage)
-         var rtStopTimes: [String: TransitRealtime_TripUpdate.StopTimeUpdate] = [:]
-         var rtTrips: [String: Trip] = [:]
-        for entity in feedMessage.entity {
-            guard entity.hasTripUpdate else {
+         let (isNewest, schedule) = self.scheduleLock.withLock {
+             // Saved predictions can turn up after newer ones
+             if let last = self.lastFeed, last.header.timestamp > feedMessage.header.timestamp {
+                 return (false, self.currentSchedule)
+             }
+             self.lastFeed = feedMessage
+             return (true, self.currentSchedule)
+         }
+         guard isNewest, let schedule = schedule else {
+             // Without a schedule yet, it is used as soon as there is one to match it with
+             return
+         }
+         let predicted = Self.madeAt(feedMessage)
+         guard Self.isUsable(predicted) else {
+             print("ignoring old realtime updates from", predicted)
+             return
+         }
+         var rtStopTimes: [String: StopTimeUpdate] = [:]
+         var updates = RealtimeUpdates(day: predicted)
+         let tripUpdates = feedMessage.entity.filter({ $0.hasTripUpdate }).map({ $0.tripUpdate })
+         let isScheduled = {(update: TransitRealtime_TripUpdate) in schedule.db.trips.byTripID(update.trip.tripID) != nil }
+         // Scheduled trips first, since what BART says about those is certain
+        for update in tripUpdates.filter(isScheduled) + tripUpdates.filter({ !isScheduled($0) }) {
+            if (update.trip.scheduleRelationship == .canceled) {
+                updates.cancelledTrips.insert(update.trip.tripID)
                 continue
             }
-            let update = entity.tripUpdate
            // print("handling", update)
-           if var trip = await self.trip(tripId: update.trip.tripID) {
-               trip.trainType = .init(rawValue: update.vehicle.label) ?? .unknown
-               rtTrips[trip.tripId] = trip
-           } else {
-               print("RT Trip does not exist", update.trip.tripID)
+           let known = schedule.db.trips.byTripID(update.trip.tripID)
+           guard let trip = known ?? Self.scheduledTrip(for: update, in: schedule) else {
+               continue
            }
+           let trainType = TrainType(rawValue: update.vehicle.label) ?? .unknown
            
+           // BART identifies updates by trip and platform, without a stop sequence
+           let tripStopTimes = schedule.db.stopTimes.byTripID(trip.tripId) ?? []
            update.stopTimeUpdate.forEach({stopTimeUpdate in
                guard stopTimeUpdate.hasStopID else {
                    return
                }
-               guard stopTimeUpdate.hasStopSequence else {
+               let station = schedule.db.stations.stationID(forStop: stopTimeUpdate.stopID)
+               guard let stopTime = tripStopTimes.first(where: {$0.stopId == station}) else {
                    return
                }
-               let id = update.trip.tripID+stopTimeUpdate.stopID + String(stopTimeUpdate.stopSequence)
-               print(id, stopTimeUpdate)
+               let id = stopTime.id
+               if (known == nil && updates.delays[id] != nil) {
+                   return
+               }
+               if (stopTimeUpdate.scheduleRelationship == .skipped) {
+                   updates.skippedStops.insert(id)
+                   return
+               }
+               guard stopTimeUpdate.hasArrival || stopTimeUpdate.hasDeparture else {
+                   return
+               }
+               // The feed can leave one out at the ends of a line
+               var arrival = stopTimeUpdate.hasArrival ? stopTimeUpdate.arrival.delay : stopTimeUpdate.departure.delay
+               var departure = stopTimeUpdate.hasDeparture ? stopTimeUpdate.departure.delay : stopTimeUpdate.arrival.delay
+               if (known == nil) {
+                   // These delays are from a timetable of its own, so compare the times with ours
+                   if (stopTimeUpdate.arrival.time > 0) {
+                       arrival = Int32(clamping: stopTimeUpdate.arrival.time - Int64(Date(bartTime: stopTime.arrivalTime, on: predicted).timeIntervalSince1970))
+                   }
+                   if (stopTimeUpdate.departure.time > 0) {
+                       departure = Int32(clamping: stopTimeUpdate.departure.time - Int64(Date(bartTime: stopTime.departureTime, on: predicted).timeIntervalSince1970))
+                   }
+               }
+               updates.delays[id] = .init(arrival: TimeInterval(arrival), departure: TimeInterval(departure))
               
-               rtStopTimes[id] = stopTimeUpdate
-               print("added ", id)
+               rtStopTimes[id] = StopTimeUpdate(stopId: id, arrival: TimeInterval(arrival), departure: TimeInterval(departure), arrivalUncertaintity: TimeInterval(stopTimeUpdate.arrival.uncertainty), departureUncertaintity: TimeInterval(stopTimeUpdate.departure.uncertainty), trainType: trainType)
            })
            
         }
-         print(rtStopTimes)
-         self.realtimeStopTimes = rtStopTimes
-         self.realtimeTrips = rtTrips
-        self.rtUpdateHandler()
-      
-        
-         
+         print("realtime updates for", rtStopTimes.count, "stops")
+         self.realtime = updates
+         await self.rtUpdateHandler(RealtimeState(stopTimes: rtStopTimes))
     }
-    
-    
+}
+
+/// Where the predictions in use come from, and when BART made them if they were saved.
+/// Nil when there are none, or they are too old to use.
+public enum RealtimeSource: Equatable {
+    case live
+    case offline(saved: Date?)
+    /// There is a connection, but nothing recent from BART.
+    case unavailable(saved: Date?)
+}
+
+/// BART's latest predictions, by `StopTime.id`.
+public struct RealtimeState {
+    public var stopTimes: [String: StopTimeUpdate] = [:]
+}
+
+public struct ScheduleSummary {
+    public let status: GTFSFeedStatus
+    public let stations: Int
+    public let routes: Int
+    public let trips: Int
+    public let stopTimes: Int
+}
+
+public enum TripType: String {
+    case leave = "leave"
+    case arrive = "arrive"
+    case now = "now"
+}
+
+/// When someone wants to travel.
+public struct TripTime: Equatable {
+    public let type: TripType
+    public let time: Date
+    public init(type: TripType, time: Date = Date()) {
+        self.type = type
+        self.time = time
+    }
 }
 
 public struct Arrival: Identifiable {
@@ -232,13 +413,16 @@ public struct Arrival: Identifiable {
     public var arrivalTime: Date {
         switch self.type {
         case .train(let train):
-            return Date(bartTime: train.stopTime.arrivalTime)
+            return Date(bartTime: train.stopTime.arrivalTime, on: train.stopTime.serviceDay ?? .now)
         case .tripPlan(let plan):
             return plan.connections.first?.startTime ?? .now
         }
     }
     public var type: ArrivalType
     
+    public init(type: ArrivalType) {
+        self.type = type
+    }
 }
 public enum ArrivalType {
 
@@ -247,6 +431,25 @@ public enum ArrivalType {
 }
 
 public struct Train: Identifiable {
+    /// BART names each route for its direction, such as "Yellow-N". The trip's own direction is only a fallback,
+    /// because BART marks Antioch trains that start at Millbrae as southbound.
+    public var trainDirection: TrainDirection? {
+        if let name = self.route.routeShortName {
+            if (name.hasSuffix("-N")) {
+                return .north
+            } else if (name.hasSuffix("-S")) {
+                return .south
+            }
+        }
+        switch self.trip.directionId {
+        case .travelInOneDirection:
+            return .north
+        case .travelInOppositeDirection:
+            return .south
+        case nil:
+            return nil
+        }
+    }
     public let id: String 
     public let stopTime: StopTime
     public let trip: Trip
@@ -261,11 +464,7 @@ public struct Train: Identifiable {
         if (!stopTime.stopHeadsign.isEmpty && false) {
             self.direction = stopTime.stopHeadsign + "STOP"
         } else {
-            var direction =  String((trip.tripHeadsign ?? "").split(separator: " / ").last ?? "")
-            if (direction == "San Francisco International Airport") {
-                direction = "SFO Airport"
-            }
-            self.direction = direction
+            self.direction = trip.destination
         }
     }
 }
@@ -277,73 +476,40 @@ public struct TripPlan: Identifiable {
     public let connections: [Connection]
     public let steps: [TripPlanItem]
     public var time: TimeInterval {
-        return  self.connections.last!.endTime.timeIntervalSince(self.connections.first!.startTime)
+        return  self.connections.last!.expectedEndTime.timeIntervalSince(self.connections.first!.expectedStartTime)
     }
     init(connections: [Connection]) {
-        print("TRIP PLAN INIT", connections.count)
         self.connections = connections
-        var workingSteps: [TripPlanItem] = []
-        var workingConnections: [Connection] = []
+        
+        // One ride for each train taken. BART's schedule has a single trip all the way to Antioch, but past
+        // Pittsburg/Bay Point it is a separate, smaller train
+        var rides: [[Connection]] = []
         for connection in connections {
-          print("TRIP PLAN checking ", connection)
-            guard let lastTripId =  workingConnections.last?.tripId else {
-                workingConnections.append(connection)
-                if connection.endStation == connections.last?.endStation ?? "" {
-                    var intermediateStopTimes: [String] = []
-                print("TRIP PLAN", workingConnections.map({i in return i.startStation}), "guard")
-                        intermediateStopTimes = workingConnections.dropLast(1).dropFirst(1).map({connection in
-                            return connection.startStopTimeId
-                        })
-                    workingSteps.append(TripPlanItem.ride(TripPlanRide(startStopTime: connection.startStopTimeId, intermediaryStopTimes: intermediateStopTimes, endStopTime: connection.endStopTimeId, trip: connection.tripId)))
-                    print("TRIP PLAN appended last step no previous tripid (one ride)")
-                  
-                }
-                continue
-            }
-          if lastTripId == connection.tripId {
-                workingConnections.append(connection)
-                if connection.endStation == connections.last?.endStation ?? "" {
-                    var intermediateStopTimes: [String] = []
-                
-                        intermediateStopTimes = workingConnections.dropFirst(1).map({connection in
-                            return connection.startStopTimeId
-                        })
-                    print("TRIP PLAN", workingConnections.map({i in return i.startStation}), "==")
-                    workingSteps.append(TripPlanItem.ride(TripPlanRide(startStopTime: workingConnections.first!.startStopTimeId, intermediaryStopTimes: intermediateStopTimes, endStopTime: workingConnections.last!.endStopTimeId, trip: lastTripId)))
-                    print("TRIP PLAN appended last step same tripid")
-                   
-                }
-               
+            if let last = rides.last?.last, last.tripId == connection.tripId, !Self.changesToConnector(last, connection) {
+                rides[rides.count - 1].append(connection)
             } else {
-                if connection.endStation == connections.last?.endStation ?? "" {
-                    var intermediateStopTimes: [String] = []
-                  
-                        intermediateStopTimes = workingConnections.dropFirst(1).map({connection in
-                            return connection.startStopTimeId
-                        })
-                    print("TRIP PLAN", workingConnections.map({i in return i.startStation}), "!== ==")
-                    
-                    workingSteps.append(TripPlanItem.ride(TripPlanRide(startStopTime: workingConnections.first!.startStopTimeId, intermediaryStopTimes: intermediateStopTimes, endStopTime: workingConnections.last!.endStopTimeId, trip: lastTripId)))
-                    workingSteps.append(.tranfer(.init(station: connection.startStation, duration: connection.startTime.timeIntervalSince(workingConnections.last!.endTime))))
-                    workingSteps.append(TripPlanItem.ride(TripPlanRide(startStopTime: connection.startStopTimeId, intermediaryStopTimes: [], endStopTime: connection.endStopTimeId, trip: connection.tripId)))
-                 
-                    print("TRIP PLAN appended last step different trip id")
-                } else {
-                    var intermediateStopTimes: [String] = []
-                  
-                        intermediateStopTimes = workingConnections.dropFirst(1).map({connection in
-                            return connection.startStopTimeId
-                        })
-                    
-                    workingSteps.append(TripPlanItem.ride(TripPlanRide(startStopTime: workingConnections.first!.startStopTimeId, intermediaryStopTimes: intermediateStopTimes, endStopTime: workingConnections.last!.endStopTimeId, trip: lastTripId)))
-                  print("TRIP PLAN appended step")
-                    workingSteps.append(.tranfer(.init(station: connection.startStation, duration: connection.startTime.timeIntervalSince(workingConnections.last!.endTime))))
-                    workingConnections = [connection]
-                }
+                rides.append([connection])
             }
         }
-        self.steps = workingSteps
-        print("TRIP PLAN INIT DONE", connections.count, self.steps.count)
+        
+        var steps: [TripPlanItem] = []
+        var arrived: Connection? = nil
+        for ride in rides {
+            if let arrived = arrived {
+                steps.append(.tranfer(.init(station: ride[0].startStation, duration: ride[0].expectedStartTime.timeIntervalSince(arrived.expectedEndTime), isConnector: arrived.tripId == ride[0].tripId)))
+            }
+            steps.append(.ride(TripPlanRide(startStopTime: ride[0].startStopTimeId, intermediaryStopTimes: ride.dropFirst().map({$0.startStopTimeId}), endStopTime: ride.last!.endStopTimeId, trip: ride[0].tripId, serviceDay: ride[0].serviceDay)))
+            arrived = ride.last
+        }
+        self.steps = steps
+    }
+    
+    /// The stations that only the train between Pittsburg/Bay Point and Antioch serves.
+    private static let connectorStations: Set<String> = ["PCTR", "ANTC"]
+    
+    /// Whether someone staying on the same trip has to change trains between two stops.
+    private static func changesToConnector(_ arriving: Connection, _ leaving: Connection) -> Bool {
+        return !Self.connectorStations.contains(leaving.startStation) && Self.connectorStations.contains(arriving.startStation) != Self.connectorStations.contains(leaving.endStation)
     }
     
 }
@@ -368,9 +534,22 @@ public struct TripPlanRide {
     public var intermediaryStopTimes: [String]
     public var endStopTime: String
     public var trip: String
-  
+    /// Noon on the day of service this ride is on.
+    public var serviceDay: Date
 }
 public struct Transfer {
     public var station: String
     public var duration: TimeInterval
+    /// Whether this is to or from the Antioch train, which the schedule counts as part of the same trip. It meets the
+    /// other train, and how long that takes isn't published.
+    public var isConnector: Bool = false
+}
+public struct StopTimeUpdate {
+    public var stopId: String
+    public var arrival: TimeInterval
+    public var departure: TimeInterval
+    public var arrivalUncertaintity: TimeInterval
+    public var departureUncertaintity: TimeInterval
+    /// The train that stops here. Trips to and from Antioch use two different ones.
+    public var trainType: TrainType
 }

@@ -1,0 +1,60 @@
+//
+//  MachineLearningSettings.swift
+//  Arrival
+//
+
+import SwiftUI
+import ArrivalCore
+
+struct MachineLearningSettings: View {
+    @EnvironmentObject var appState: AppState
+    @State var directionChoices = 0
+    @State var destinationChoices = 0
+    @State var resetDirections = false
+    @State var resetDestinations = false
+    
+    func countChoices() async {
+        self.directionChoices = await SuggestionService.shared.directionCount
+        self.destinationChoices = await SuggestionService.shared.destinationCount
+    }
+    var body: some View {
+        Form {
+            Section {
+                Text("Arrival uses on device machine learning to suggest and show BART information to you. To protect your privacy, all of this happens on your device and never leaves it.").font(.subheadline)
+            }
+            Section(header: Text("Direction Filter"), footer: Text("Predicts which train direction you are most likely to want at a station and shows it first.").foregroundColor(.gray)) {
+                SettingsRow("Direction choices", self.directionChoices.formatted())
+                Button(role: .destructive, action: {
+                    self.resetDirections = true
+                }) {
+                    Text("Reset direction suggestions")
+                }.foregroundColor(.red).confirmationDialog("Reset direction suggestions? This action cannot be undone.", isPresented: self.$resetDirections, titleVisibility: .visible) {
+                    Button("Reset direction suggestions", role: .destructive) {
+                        Task {
+                            await SuggestionService.shared.resetDirections()
+                            await self.countChoices()
+                        }
+                    }
+                }
+            }
+            Section(header: Text("Destinations"), footer: Text("Predicts which station you are most likely to travel to and puts it at the top of the list.").foregroundColor(.gray)) {
+                SettingsRow("Destination choices", self.destinationChoices.formatted())
+                Button(role: .destructive, action: {
+                    self.resetDestinations = true
+                }) {
+                    Text("Reset destination suggestions")
+                }.foregroundColor(.red).confirmationDialog("Reset destination suggestions? This action cannot be undone.", isPresented: self.$resetDestinations, titleVisibility: .visible) {
+                    Button("Reset destination suggestions", role: .destructive) {
+                        Task {
+                            await SuggestionService.shared.resetDestinations()
+                            await self.appState.updateStationSuggestions()
+                            await self.countChoices()
+                        }
+                    }
+                }
+            }
+        }.foregroundColor(Color("TextColor")).navigationTitle("Machine Learning").task {
+            await self.countChoices()
+        }
+    }
+}

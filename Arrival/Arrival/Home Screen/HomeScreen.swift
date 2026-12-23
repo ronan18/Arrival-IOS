@@ -10,14 +10,32 @@ import ArrivalCore
 import ArrivalGTFS
 struct HomeScreen: View {
     @EnvironmentObject var appState: AppState
+    @Environment(\.scenePhase) var scenePhase
    
     var body: some View {
         VStack(spacing: 0) {
             ArrivalHeader().environmentObject(appState)
             DestinationBar().environmentObject(appState)
+            if (self.appState.scheduleUpdateStyle == .large) {
+                ScheduleUpdateBanner(update: self.appState.scheduleUpdate, style: .large)
+            }
             VStack {
+            LiveDataStatus(source: self.appState.realtimeSource)
+            if (self.appState.toStation == nil) {
+                Picker(selection: .init(get: {self.appState.directionFilter}, set: {self.appState.chooseDirection($0)}), label: Text("Train Direction")) {
+                    Text("Northbound").tag(TrainDirection?.some(.north))
+                    Text("Southbound").tag(TrainDirection?.some(.south))
+                    Text("All").tag(TrainDirection?.none)
+                }.pickerStyle(SegmentedPickerStyle()).disabled(self.appState.arrivals.isEmpty).padding(.bottom, 5)
+            }
             ScrollView {
-                ForEach(self.appState.arrivals, id: \.id) {arrival in
+                if (self.appState.isLoadingArrivals) {
+                    ArrivalSkeletons(isTrip: self.appState.toStation != nil)
+                }
+                if (self.appState.visibleArrivals.isEmpty && !self.appState.arrivals.isEmpty) {
+                    Text("No trains in this direction").font(.headline).frame(maxWidth: .infinity).padding(.vertical)
+                }
+                ForEach(self.appState.visibleArrivals, id: \.id) {arrival in
                     Button(action: {
                         self.appState.arrivalToDisplay = arrival
                     }) {
@@ -26,7 +44,10 @@ struct HomeScreen: View {
                     
                     
                 }
-                if (self.appState.arrivals.count == 0 && self.appState.cycling == false) {
+                if (self.appState.arrivals.isEmpty && !self.appState.isLoadingArrivals && !self.appState.cycling && !self.appState.scheduleUpdate.isWorking) {
+                    if (self.appState.fromStation != nil) {
+                        Text(self.appState.toStation == nil ? "No upcoming trains" : "No trips found for this time").font(.headline).padding(.vertical)
+                    }
                     Button(action: {
                         Task {
                             await self.appState.cycle()
@@ -44,10 +65,14 @@ struct HomeScreen: View {
             })
             
             Spacer()
-        }.edgesIgnoringSafeArea(.bottom).task{
-            await self.appState.setup()
-           // await self.appState.cycle()
-            
+        }.edgesIgnoringSafeArea(.bottom).overlay(alignment: .bottom) {
+            if (self.appState.scheduleUpdateStyle == .floating) {
+                ScheduleUpdateBanner(update: self.appState.scheduleUpdate, style: .floating).padding(.bottom, 10).allowsHitTesting(false)
+            }
+        }.onChange(of: self.scenePhase) {phase in
+            if (phase == .active) {
+                self.appState.refreshLocation(askPermission: false)
+            }
         }
         
     }

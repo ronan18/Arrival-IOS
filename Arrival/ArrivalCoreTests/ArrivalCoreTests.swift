@@ -6,31 +6,406 @@
 //
 
 import XCTest
+import CoreLocation
+import ArrivalGTFS
 @testable import ArrivalCore
 
+/// Stands in for BART, so tests can go offline.
+private final class StubBART: URLProtocol {
+    static var feed = Data()
+    static var error: URLError.Code? = nil
+    static var session: URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StubBART.self]
+        return URLSession(configuration: configuration)
+    }
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        if let error = Self.error {
+            client?.urlProtocol(self, didFailWithError: URLError(error))
+            return
+        }
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Self.feed)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
 final class ArrivalCoreTests: XCTestCase {
+    private static let schedule = GTFSDB(from: GTFS())
+    private var stations: [Stop] { Self.schedule.stations.all }
+    private let nearRockridge = CLLocation(latitude: 37.8440, longitude: -122.2520)
+    private var directory: URL!
 
     override func setUpWithError() throws {
-        // Put setup code here. This method is called before the invocation of each test method in the class.
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
 
-    override func tearDownWithError() throws {
-        // Put teardown code here. This method is called after the invocation of each test method in the class.
+    override func tearDown() {
+        try? FileManager.default.removeItem(at: directory)
     }
 
-    func testExample() throws {
-        // This is an example of a functional test case.
-        // Use XCTAssert and related functions to verify your tests produce the correct results.
-        // Any test you write for XCTest can be annotated as throws and async.
-        // Mark your test throws to produce an unexpected failure when your test encounters an uncaught error.
-        // Mark your test async to allow awaiting for asynchronous code to complete. Check the results with assertions afterwards.
+    func testOriginsAreClosestFirst() {
+        XCTAssertEqual(StationOrder.origins(stations, near: nearRockridge).prefix(2).map(\.stopId), ["ROCK", "ASHB"])
+        XCTAssertEqual(StationOrder.origins(stations, near: nil), stations)
     }
 
-    func testPerformanceExample() throws {
-        // This is an example of a performance test case.
-        self.measure {
-            // Put the code you want to measure the time of here.
+    func testDestinationsPutLikelyOnesFirst() {
+        let rockridge = Self.schedule.stations.byStopID("ROCK")
+        let order = StationOrder.destinations(stations, from: rockridge, likely: ["EMBR", "ROCK", "BERY", "GONE"], near: nearRockridge).map(\.stopId)
+        XCTAssertEqual(Array(order.prefix(3)), ["EMBR", "BERY", "MONT"])
+        XCTAssertFalse(order.contains("ROCK"))
+        XCTAssertEqual(Set(order).count, stations.count - 1)
+
+        // Nothing learned yet, so far away stations come first
+        let unknown = StationOrder.destinations(stations, from: rockridge, likely: [], near: nearRockridge).map(\.stopId)
+        XCTAssertEqual(unknown.count, stations.count - 1)
+        XCTAssertEqual(unknown.last, "ASHB")
+    }
+
+    func testDistance() throws {
+        let miles = try XCTUnwrap(Self.schedule.stations.byStopID("ROCK")?.miles(from: nearRockridge))
+        XCTAssertLessThan(miles, 0.2)
+    }
+
+    func testDirectionComesFromTheRoute() throws {
+        var checked = 0
+        for trip in Self.schedule.trips.all {
+            let route = try XCTUnwrap(Self.schedule.routes.byRouteID(trip.routeId))
+            guard let stopTime = Self.schedule.stopTimes.byTripID(trip.tripId)?.first else { continue }
+            let direction = Train(stopTime: stopTime, trip: trip, route: route).trainDirection
+            XCTAssertNotNil(direction)
+            if route.routeShortName == "Yellow-N" { XCTAssertEqual(direction, .north) }
+            checked += 1
+        }
+        XCTAssertGreaterThan(checked, 1000)
+    }
+
+    func testOvernightTrainsAreInTheMorning() async throws {
+        let manager = ArrivalDataManager(directory: directory)
+        await manager.loadData()
+        let rockridge = try XCTUnwrap(Self.schedule.stations.byStopID("ROCK"))
+        let calendar = Calendar(identifier: .gregorian)
+        let twoAM = try XCTUnwrap(calendar.date(from: DateComponents(timeZone: TimeZone(identifier: "America/Los_Angeles"), year: 2026, month: 12, day: 23, hour: 2)))
+        let trains = await manager.trains(from: rockridge, at: twoAM)
+        XCTAssertFalse(trains.isEmpty)
+        for train in trains {
+            let wait = train.arrivalTime.timeIntervalSince(twoAM)
+            XCTAssertTrue(wait > 2 * 3600 && wait < 14 * 3600, "\(wait)")
         }
     }
 
+    func testMatchesTrainsThatArentInTheSchedule() async throws {
+        let manager = ArrivalDataManager(directory: directory)
+        await manager.loadData()
+        let antioch = try XCTUnwrap(Self.schedule.stations.byStopID("ANTC"))
+        let next = await manager.trains(from: antioch, at: .now).first
+        guard case .train(let train) = next?.type else {
+            return XCTFail("no trains")
+        }
+        guard train.stopTime.serviceDay?.isInCurrentServiceDay == true else {
+            throw XCTSkip("No more trains today")
+        }
+        let leaves = Date(bartTime: train.stopTime.departureTime) + 90
+        var stop = TransitRealtime_TripUpdate.StopTimeUpdate()
+        stop.stopID = train.stopTime.platformId
+        stop.departure.time = Int64(leaves.timeIntervalSince1970)
+        stop.departure.delay = 0
+        var entity = TransitRealtime_FeedEntity()
+        entity.id = "1"
+        entity.tripUpdate.trip.tripID = "684"
+        entity.tripUpdate.vehicle.label = "2-door"
+        entity.tripUpdate.stopTimeUpdate = [stop]
+        // The train after the change is reported under the number in the schedule
+        let change = try XCTUnwrap(Self.schedule.stopTimes.byTripID(train.trip.tripId)?.first { $0.stopId == "PITT" })
+        var other = TransitRealtime_FeedEntity()
+        other.id = "2"
+        other.tripUpdate.trip.tripID = train.trip.tripId
+        other.tripUpdate.vehicle.label = "3-door"
+        var changeStop = TransitRealtime_TripUpdate.StopTimeUpdate()
+        changeStop.stopID = change.platformId
+        changeStop.departure.delay = 0
+        other.tripUpdate.stopTimeUpdate = [changeStop]
+        var message = TransitRealtime_FeedMessage()
+        message.header.gtfsRealtimeVersion = "1.0"
+        message.header.timestamp = UInt64(Date().timeIntervalSince1970)
+        message.entity = [entity, other]
+        
+        var states: [RealtimeState] = []
+        manager.rtUpdateHandler = { states.append($0) }
+        await manager.handleRTUpdate(message)
+        XCTAssertEqual(states.first?.stopTimes[train.stopTime.id]?.departure, 90)
+        XCTAssertEqual(states.first?.stopTimes[change.id]?.trainType, .threeDoor)
+        XCTAssertEqual(states.first?.stopTimes[train.stopTime.id]?.trainType, .twoDoor)
+    }
+
+    func testUsesSavedPredictionsOffline() async throws {
+        let trip = try XCTUnwrap(Self.schedule.trips.all.first)
+        let stop = try XCTUnwrap(Self.schedule.stopTimes.byTripID(trip.tripId)?.first)
+        func publish(age: TimeInterval) throws -> Date {
+            var update = TransitRealtime_TripUpdate.StopTimeUpdate()
+            update.stopID = stop.platformId
+            update.departure.delay = 120
+            var entity = TransitRealtime_FeedEntity()
+            entity.id = "1"
+            entity.tripUpdate.trip.tripID = trip.tripId
+            entity.tripUpdate.stopTimeUpdate = [update]
+            var message = TransitRealtime_FeedMessage()
+            message.header.gtfsRealtimeVersion = "1.0"
+            message.header.timestamp = UInt64(Date().timeIntervalSince1970 - age)
+            message.entity = [entity]
+            StubBART.feed = try message.serializedData()
+            return Date(timeIntervalSince1970: TimeInterval(message.header.timestamp))
+        }
+        /// What the app would show after opening.
+        func open(_ error: URLError.Code?, scheduleFirst: Bool = true) async -> (delay: TimeInterval?, source: RealtimeSource?) {
+            StubBART.error = error
+            let manager = ArrivalDataManager(directory: directory.appendingPathComponent("Schedule"), realtime: RTManager(directory: directory.appendingPathComponent("Live"), session: StubBART.session))
+            var delay: TimeInterval? = nil
+            var source: RealtimeSource? = nil
+            manager.rtUpdateHandler = { delay = $0.stopTimes[stop.id]?.departure }
+            manager.rtSourceHandler = { source = $0 }
+            // The app does these at the same time, so any order has to work
+            if (scheduleFirst) {
+                await manager.loadData()
+            }
+            await manager.useSavedRealtime()
+            await manager.updateRealtime()
+            if (!scheduleFirst) {
+                await manager.loadData()
+            }
+            return (delay, source)
+        }
+        
+        var result = await open(.notConnectedToInternet)
+        XCTAssertNil(result.delay)
+        XCTAssertEqual(result.source, .offline(saved: nil))
+        
+        _ = try publish(age: 5)
+        result = await open(nil)
+        XCTAssertEqual(result.delay, 120)
+        XCTAssertEqual(result.source, .live)
+        
+        result = await open(nil, scheduleFirst: false)
+        XCTAssertEqual(result.delay, 120)
+        XCTAssertEqual(result.source, .live)
+        
+        // Ten minutes old when the connection went
+        let made = try publish(age: 600)
+        try FileManager.default.removeItem(at: directory.appendingPathComponent("Live"))
+        result = await open(nil)
+        XCTAssertEqual(result.source, .unavailable(saved: made))
+        result = await open(.notConnectedToInternet)
+        XCTAssertEqual(result.delay, 120)
+        XCTAssertEqual(result.source, .offline(saved: made))
+        result = await open(.timedOut)
+        XCTAssertEqual(result.source, .unavailable(saved: made))
+        
+        // Too old to be any use
+        _ = try publish(age: 40 * 60)
+        try FileManager.default.removeItem(at: directory.appendingPathComponent("Live"))
+        _ = await open(nil)
+        result = await open(.notConnectedToInternet)
+        XCTAssertNil(result.delay)
+        XCTAssertEqual(result.source, .offline(saved: nil))
+    }
+
+    func testIgnoresOldPredictions() async throws {
+        let manager = ArrivalDataManager(directory: directory)
+        await manager.loadData()
+        // Any train will do, whatever time this runs
+        let trip = try XCTUnwrap(Self.schedule.trips.all.first)
+        let stop = try XCTUnwrap(Self.schedule.stopTimes.byTripID(trip.tripId)?.first)
+        func feed(age: TimeInterval) -> TransitRealtime_FeedMessage {
+            var update = TransitRealtime_TripUpdate.StopTimeUpdate()
+            update.stopID = stop.platformId
+            update.departure.delay = 120
+            var entity = TransitRealtime_FeedEntity()
+            entity.id = "1"
+            entity.tripUpdate.trip.tripID = trip.tripId
+            entity.tripUpdate.stopTimeUpdate = [update]
+            var message = TransitRealtime_FeedMessage()
+            message.header.gtfsRealtimeVersion = "1.0"
+            message.header.timestamp = UInt64(Date().timeIntervalSince1970 - age)
+            message.entity = [entity]
+            return message
+        }
+        var states: [RealtimeState] = []
+        manager.rtUpdateHandler = { states.append($0) }
+        await manager.handleRTUpdate(feed(age: 40 * 60))
+        XCTAssertTrue(states.isEmpty)
+        await manager.handleRTUpdate(feed(age: 5))
+        XCTAssertEqual(states.map({ $0.stopTimes[stop.id]?.departure }), [120])
+    }
+
+    func testSearchFindsAbbreviations() {
+        for (text, expected) in [("SFO", "SFIA"), ("sfo airport", "SFIA"), ("sfia", "SFIA"), ("oak", "OAKL"), ("OAK Airport", "OAKL"),
+                                 ("embr", "EMBR"), ("16th", "16TH"), ("dbrk", "DBRK"), ("pittsburg/bay", "PITT"), ("Powell", "POWL")] {
+            XCTAssertEqual(StationSearch.results(stations, for: text).first?.stopId, expected, text)
+        }
+        // Still finds everything else in Oakland
+        XCTAssertTrue(Set(StationSearch.results(stations, for: "oak").map(\.stopId)).isSuperset(of: ["OAKL", "WOAK", "12TH", "19TH"]))
+        XCTAssertEqual(StationSearch.results(stations, for: " "), stations)
+        XCTAssertTrue(StationSearch.results(stations, for: "zzz").isEmpty)
+        // Typing a name in full always finds it
+        for station in stations {
+            XCTAssertTrue(StationSearch.results(stations, for: station.stopName).contains(station), station.stopName)
+        }
+    }
+
+    func testDestinationsAreShort() {
+        let destinations = Set(Self.schedule.trips.all.map(\.destination))
+        XCTAssertTrue(destinations.isSuperset(of: ["SFO Airport", "OAK Airport", "Antioch", "Richmond"]))
+        XCTAssertFalse(destinations.contains(where: { $0.contains("Int'l") || $0.contains("International") || $0.isEmpty }), "\(destinations)")
+    }
+
+    func testLinesHaveOneOfEachColor() async {
+        let manager = ArrivalDataManager(directory: directory)
+        await manager.loadData()
+        XCTAssertEqual(Set(manager.lines(stopId: "GLEN").map(\.routeColor)), ["FFFF33", "339933", "FF0000", "0099CC"])
+        for station in stations {
+            let colors = manager.lines(stopId: station.stopId).map(\.routeColor)
+            XCTAssertFalse(colors.isEmpty, station.stopName)
+            XCTAssertEqual(colors.count, Set(colors).count, station.stopName)
+            XCTAssertFalse(colors.contains("000000"), station.stopName)
+        }
+    }
+
+    func testLearnsChoices() async {
+        let service = SuggestionService(directory: directory)
+        let nothing = await service.likelyDirection(from: "ROCK")
+        XCTAssertNil(nothing)
+
+        let session = UUID()
+        await service.logDirection(from: "ROCK", direction: .north, session: session)
+        await service.logDirection(from: "ROCK", direction: .south, session: session)
+        await service.logDestination(from: "ROCK", to: "EMBR")
+        await service.logDestination(from: "ROCK", to: "EMBR")
+        await service.logDestination(from: "ROCK", to: "BERY")
+
+        let relaunched = SuggestionService(directory: directory)
+        let direction = await relaunched.likelyDirection(from: "ROCK")
+        let destinations = await relaunched.likelyDestinations(from: "ROCK")
+        let directionCount = await relaunched.directionCount
+        XCTAssertEqual(direction, .south)
+        XCTAssertEqual(directionCount, 1)
+        XCTAssertEqual(destinations, ["EMBR", "BERY"])
+
+        await relaunched.resetDestinations()
+        let afterReset = await relaunched.likelyDestinations(from: "ROCK")
+        XCTAssertEqual(afterReset, [])
+        let keptDirections = await relaunched.directionCount
+        XCTAssertEqual(keptDirections, 1)
+        await relaunched.resetDirections()
+        let directionsLeft = await SuggestionService(directory: directory).directionCount
+        XCTAssertEqual(directionsLeft, 0)
+    }
+
+    func testTripStepsIncludeTheAntiochChange() async throws {
+        let core = ArrivalGTFSCore(db: Self.schedule)
+        let noon = Date(timeIntervalSince1970: 1_798_056_000) // December 23, 2026, noon in the Bay Area
+        // Whether each change is to or from the Antioch train
+        for (from, to, expected) in [("ANTC", "ROCK", [true]), ("ROCK", "PCTR", [true]), ("ANTC", "FTVL", [true, false]), ("ANTC", "PITT", []),
+                                     ("PITT", "ANTC", []), ("PCTR", "ANTC", []), ("PITT", "ROCK", []), ("ROCK", "PITT", [])] {
+            let start = try XCTUnwrap(core.db.stations.byStopID(from)), end = try XCTUnwrap(core.db.stations.byStopID(to))
+            let connections = await core.findPaths(from: start, to: end, at: noon, count: 1)
+            let plan = TripPlan(connections: try XCTUnwrap(connections.first))
+            let changes = plan.steps.compactMap { step -> ArrivalCore.Transfer? in
+                if case .tranfer(let change) = step { return change }
+                return nil
+            }
+            XCTAssertEqual(changes.map(\.isConnector), expected, "\(from) to \(to)")
+            XCTAssertTrue(changes.allSatisfy { !$0.isConnector || $0.station == "PITT" })
+            XCTAssertEqual(plan.steps.count, changes.count * 2 + 1)
+        }
+    }
+
+    func testTripStepsGroupRidesByTrain() async throws {
+        let core = ArrivalGTFSCore(db: Self.schedule)
+        let from = try XCTUnwrap(core.db.stations.byStopID("ROCK")), to = try XCTUnwrap(core.db.stations.byStopID("FTVL"))
+        let noon = Date(timeIntervalSince1970: 1_798_056_000) // December 23, 2026, noon in the Bay Area
+        let connections = await core.findPaths(from: from, to: to, at: noon, count: 1)
+        let plan = TripPlan(connections: try XCTUnwrap(connections.first))
+        let rides = plan.steps.compactMap { step -> TripPlanRide? in
+            if case .ride(let ride) = step { return ride }
+            return nil
+        }
+        XCTAssertEqual(rides.map(\.trip).count, Set(plan.connections.map(\.tripId)).count)
+        XCTAssertEqual(plan.steps.count, rides.count * 2 - 1)
+        XCTAssertEqual(rides.first?.startStopTime, plan.connections.first?.startStopTimeId)
+        XCTAssertEqual(rides.last?.endStopTime, plan.connections.last?.endStopTimeId)
+    }
+
+    /// BART's alerts feed as it was on December 22, 2026.
+    private static let alertFeed = Data(base64Encoded: "Cg0KAzEuMBAAGKOZrNkGErsCCgdCU0FfNTYwKq8CKgYKBEJBUlRCMwoxCihodHRwOi8vd3d3LmJhcnQuZ292L3NjaGVkdWxlcy9hZHZpc29yaWVzEgVlbi1VU1IZChcKDkJBUlQuZ292IEFsZXJ0EgVlbi1VU1rUAQrRAQrHAUV4cGVjdCAzMC1taW51dGUgZGVsYXlzIHN0YXJ0aW5nIGF0IDlwbSBlYWNoIG5pZ2h0IG9uIFN1bmRheS1UaHVyc2RheSBmb3IgcmlkZXJzIHRyYXZlbGluZyBiZXR3ZWVuIE1pbGxicmFlLCBTRk8sIGFuZCBEYWx5IENpdHkgc3RhdGlvbnMgZHVlIHRvIHBsYW5uZWQgdHJhaW4gY29udHJvbCBtb2Rlcm5pemF0aW9uIGNvbnN0cnVjdGlvbiB3b3JrLiASBWVuLVVT")!
+
+    func testReadsAlertFeed() throws {
+        let alerts = try BARTAlert.alerts(in: Self.alertFeed)
+        XCTAssertEqual(alerts.map(\.id), ["BSA_560"])
+        XCTAssertNil(alerts.first?.title)
+        XCTAssertEqual(alerts.first?.text.hasPrefix("Expect 30-minute delays starting at 9pm"), true)
+        XCTAssertEqual(alerts.first?.text.hasSuffix("work."), true)
+        XCTAssertEqual(alerts.first?.link?.host, "www.bart.gov")
+        // Only the feed's header, which is what is left when there are no alerts
+        XCTAssertEqual(try BARTAlert.alerts(in: Self.alertFeed.prefix(15)), [])
+        XCTAssertThrowsError(try BARTAlert.alerts(in: Data("<html>".utf8)))
+    }
+
+    func testRemembersSeenAlerts() throws {
+        func alert(_ text: String, id: String = "1") throws -> BARTAlert {
+            var alert = TransitRealtime_Alert()
+            var translation = TransitRealtime_TranslatedString.Translation()
+            translation.text = text
+            alert.descriptionText.translation = [translation]
+            return try XCTUnwrap(BARTAlert(id: id, alert: alert, at: .now))
+        }
+        let name = "testRemembersSeenAlerts"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defaults.removePersistentDomain(forName: name)
+        defer { defaults.removePersistentDomain(forName: name) }
+        let seen = SeenAlerts(defaults: defaults)
+        let (first, second) = (try alert("10 minute delay"), try alert("Elevator out", id: "2"))
+        
+        XCTAssertFalse(seen.hasUnseen(in: []))
+        XCTAssertTrue(seen.hasUnseen(in: [first]))
+        seen.markSeen([first])
+        // Still seen after opening the app again
+        XCTAssertFalse(SeenAlerts(defaults: defaults).hasUnseen(in: [first]))
+        XCTAssertTrue(seen.hasUnseen(in: [first, second]))
+        XCTAssertTrue(seen.hasUnseen(in: [try alert("20 minute delay")]))
+        seen.markSeen([first, second])
+        // One ending isn't news, but it coming back is
+        seen.forgetAll(except: [second])
+        XCTAssertFalse(seen.hasUnseen(in: [second]))
+        XCTAssertTrue(seen.hasUnseen(in: [first, second]))
+    }
+
+    func testAlertsShowOnlyWhileActive() {
+        func alert(_ text: String, title: String = "", from start: UInt64? = nil, to end: UInt64? = nil) -> BARTAlert? {
+            var alert = TransitRealtime_Alert()
+            var translation = TransitRealtime_TranslatedString.Translation()
+            translation.text = text
+            alert.descriptionText.translation = [translation]
+            translation.text = title
+            alert.headerText.translation = [translation]
+            if start != nil || end != nil {
+                var period = TransitRealtime_TimeRange()
+                if let start = start { period.start = start }
+                if let end = end { period.end = end }
+                alert.activePeriod = [period]
+            }
+            return BARTAlert(id: "1", alert: alert, at: Date(timeIntervalSince1970: 1000))
+        }
+        XCTAssertEqual(alert("Delay", title: "Transbay Tube")?.title, "Transbay Tube")
+        XCTAssertEqual(alert("", title: "Only a title")?.text, "Only a title")
+        XCTAssertNotNil(alert("Delay", from: 900, to: 1100))
+        XCTAssertNotNil(alert("Delay", from: 900))
+        XCTAssertNil(alert("Delay", from: 1100))
+        XCTAssertNil(alert("Delay", to: 900))
+        XCTAssertNil(alert("No delays reported."))
+        XCTAssertNil(alert(" "))
+    }
 }

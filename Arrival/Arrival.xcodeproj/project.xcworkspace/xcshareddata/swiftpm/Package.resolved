@@ -1,14 +1,6 @@
 {
+  "originHash" : "ac32628705c6c656296f02c4f5f605aaa5cc67529b78662214f46e8f0b8f1870",
   "pins" : [
-    {
-      "identity" : "arrival-gtfs",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/ronan18/Arrival-GTFS.git",
-      "state" : {
-        "branch" : "main",
-        "revision" : "c77270736e411d44869224058f31f7654bded195"
-      }
-    },
     {
       "identity" : "disk",
       "kind" : "remoteSourceControl",
@@ -28,5 +20,5 @@
       }
     }
   ],
-  "version" : 2
+  "version" : 3
 }

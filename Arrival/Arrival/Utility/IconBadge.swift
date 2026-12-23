@@ -11,7 +11,10 @@ import SwiftUI
 public struct IconBadge: View {
     let icon: String
     let badge: Int
-    public init (_ icon: String, badge: Int) {
+    /// Yellow when there is something new, and gray otherwise.
+    let isNew: Bool
+    public init (_ icon: String, badge: Int, isNew: Bool = true) {
+        self.isNew = isNew
         self.icon = icon
         self.badge = badge
     }
@@ -20,7 +23,7 @@ public struct IconBadge: View {
            ZStack {
                VStack {
                    Text("")
-               }.frame(width: 10, height: 10).background(Color.yellow).blur(radius: 1, opaque: false).cornerRadius(10).opacity(0.8).tint(.yellow)
+               }.frame(width: 10, height: 10).background(self.isNew ? Color.yellow : Color.gray).blur(radius: 1, opaque: false).cornerRadius(10).opacity(0.8).tint(.yellow)
                Text(String(badge))
                    .font(.system(size: 6)).fontWeight(.heavy).foregroundColor(.white)
               

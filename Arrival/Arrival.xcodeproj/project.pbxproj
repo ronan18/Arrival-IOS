@@ -3,7 +3,7 @@
 	archiveVersion = 1;
 	classes = {
 	};
-	objectVersion = 56;
+	objectVersion = 60;
 	objects = {
 
 /* Begin PBXBuildFile section */
@@ -20,6 +20,19 @@
 		C597BA7B2A842A2D00F2F839 /* IconBadge.swift in Sources */ = {isa = PBXBuildFile; fileRef = C597BA7A2A842A2D00F2F839 /* IconBadge.swift */; };
 		C597BA7D2A842A6400F2F839 /* HomeScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = C597BA7C2A842A6400F2F839 /* HomeScreen.swift */; };
 		C597BA7F2A842B2D00F2F839 /* DestinationBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = C597BA7E2A842B2D00F2F839 /* DestinationBar.swift */; };
+		C5A700112ED9000100000001 /* ScheduleUpdateBanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5A700012ED9000100000001 /* ScheduleUpdateBanner.swift */; };
+		C5A7001D2ED9000100000001 /* LiveDataStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5A7000D2ED9000100000001 /* LiveDataStatus.swift */; };
+		C5A700122ED9000100000001 /* TimeChooserView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5A700022ED9000100000001 /* TimeChooserView.swift */; };
+		C5A700132ED9000100000001 /* SettingsScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5A700032ED9000100000001 /* SettingsScreen.swift */; };
+		C5A700142ED9000100000001 /* Suggestions.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5A700042ED9000100000001 /* Suggestions.swift */; };
+		C5A700152ED9000100000001 /* TravelTime.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5A700052ED9000100000001 /* TravelTime.swift */; };
+		C5A700162ED9000100000001 /* LocationService.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5A700062ED9000100000001 /* LocationService.swift */; };
+		C5A700172ED9000100000001 /* BARTAlert.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5A700072ED9000100000001 /* BARTAlert.swift */; };
+		C5A700182ED9000100000001 /* BARTAlertsScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5A700082ED9000100000001 /* BARTAlertsScreen.swift */; };
+		C5A700192ED9000100000001 /* ScheduleSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5A700092ED9000100000001 /* ScheduleSettings.swift */; };
+		C5A7001A2ED9000100000001 /* MachineLearningSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5A7000A2ED9000100000001 /* MachineLearningSettings.swift */; };
+		C5A7001B2ED9000100000001 /* ArrivalLegal.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5A7000B2ED9000100000001 /* ArrivalLegal.swift */; };
+		C5A7001C2ED9000100000001 /* ArrivalSkeleton.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5A7000C2ED9000100000001 /* ArrivalSkeleton.swift */; };
 		C5BBD3E92A869D23004D3606 /* StationChooser.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5BBD3E82A869D23004D3606 /* StationChooser.swift */; };
 		C5BBD3EB2A86A3F3004D3606 /* ArrivalFullView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5BBD3EA2A86A3F3004D3606 /* ArrivalFullView.swift */; };
 		C5DB96FA2A88415E004AD7CF /* ToStationChooser.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5DB96F92A88415E004AD7CF /* ToStationChooser.swift */; };
@@ -33,7 +46,6 @@
 		C5DD85BB2A853BA300035F6B /* DataManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5DD85BA2A853BA300035F6B /* DataManager.swift */; };
 		C5DD85BE2A853BF400035F6B /* Disk in Frameworks */ = {isa = PBXBuildFile; productRef = C5DD85BD2A853BF400035F6B /* Disk */; };
 		C5DD85C02A853F3F00035F6B /* DiskManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5DD85BF2A853F3F00035F6B /* DiskManager.swift */; };
-		C5DD85C22A85400B00035F6B /* APIManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5DD85C12A85400B00035F6B /* APIManager.swift */; };
 		C5DD85C42A855EC900035F6B /* ArrivalCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5DD85C32A855EC900035F6B /* ArrivalCard.swift */; };
 		C5DD85C62A85676A00035F6B /* TimeDisplayText.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5DD85C52A85676A00035F6B /* TimeDisplayText.swift */; };
 		C5DD85C82A856EFE00035F6B /* RTManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5DD85C72A856EFE00035F6B /* RTManager.swift */; };
@@ -113,6 +125,19 @@
 		C597BA7A2A842A2D00F2F839 /* IconBadge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IconBadge.swift; sourceTree = "<group>"; };
 		C597BA7C2A842A6400F2F839 /* HomeScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeScreen.swift; sourceTree = "<group>"; };
 		C597BA7E2A842B2D00F2F839 /* DestinationBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DestinationBar.swift; sourceTree = "<group>"; };
+		C5A700012ED9000100000001 /* ScheduleUpdateBanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScheduleUpdateBanner.swift; sourceTree = "<group>"; };
+		C5A7000D2ED9000100000001 /* LiveDataStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveDataStatus.swift; sourceTree = "<group>"; };
+		C5A700022ED9000100000001 /* TimeChooserView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimeChooserView.swift; sourceTree = "<group>"; };
+		C5A700032ED9000100000001 /* SettingsScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsScreen.swift; sourceTree = "<group>"; };
+		C5A700042ED9000100000001 /* Suggestions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Suggestions.swift; sourceTree = "<group>"; };
+		C5A700052ED9000100000001 /* TravelTime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TravelTime.swift; sourceTree = "<group>"; };
+		C5A700062ED9000100000001 /* LocationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocationService.swift; sourceTree = "<group>"; };
+		C5A700072ED9000100000001 /* BARTAlert.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BARTAlert.swift; sourceTree = "<group>"; };
+		C5A700082ED9000100000001 /* BARTAlertsScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BARTAlertsScreen.swift; sourceTree = "<group>"; };
+		C5A700092ED9000100000001 /* ScheduleSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScheduleSettings.swift; sourceTree = "<group>"; };
+		C5A7000A2ED9000100000001 /* MachineLearningSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MachineLearningSettings.swift; sourceTree = "<group>"; };
+		C5A7000B2ED9000100000001 /* ArrivalLegal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArrivalLegal.swift; sourceTree = "<group>"; };
+		C5A7000C2ED9000100000001 /* ArrivalSkeleton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArrivalSkeleton.swift; sourceTree = "<group>"; };
 		C5BBD3E82A869D23004D3606 /* StationChooser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StationChooser.swift; sourceTree = "<group>"; };
 		C5BBD3EA2A86A3F3004D3606 /* ArrivalFullView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArrivalFullView.swift; sourceTree = "<group>"; };
 		C5DB96F92A88415E004AD7CF /* ToStationChooser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToStationChooser.swift; sourceTree = "<group>"; };
@@ -123,7 +148,6 @@
 		C5DD85A92A853B7700035F6B /* ArrivalCoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArrivalCoreTests.swift; sourceTree = "<group>"; };
 		C5DD85BA2A853BA300035F6B /* DataManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataManager.swift; sourceTree = "<group>"; };
 		C5DD85BF2A853F3F00035F6B /* DiskManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiskManager.swift; sourceTree = "<group>"; };
-		C5DD85C12A85400B00035F6B /* APIManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIManager.swift; sourceTree = "<group>"; };
 		C5DD85C32A855EC900035F6B /* ArrivalCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArrivalCard.swift; sourceTree = "<group>"; };
 		C5DD85C52A85676A00035F6B /* TimeDisplayText.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimeDisplayText.swift; sourceTree = "<group>"; };
 		C5DD85C72A856EFE00035F6B /* RTManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RTManager.swift; sourceTree = SOURCE_ROOT; };
@@ -194,6 +218,15 @@
 				C597BA7C2A842A6400F2F839 /* HomeScreen.swift */,
 				C597BA782A8429F500F2F839 /* Header.swift */,
 				C597BA7E2A842B2D00F2F839 /* DestinationBar.swift */,
+				C5A700032ED9000100000001 /* SettingsScreen.swift */,
+				C5A7000C2ED9000100000001 /* ArrivalSkeleton.swift */,
+				C5A7000B2ED9000100000001 /* ArrivalLegal.swift */,
+				C5A7000A2ED9000100000001 /* MachineLearningSettings.swift */,
+				C5A700092ED9000100000001 /* ScheduleSettings.swift */,
+				C5A700022ED9000100000001 /* TimeChooserView.swift */,
+				C5A700012ED9000100000001 /* ScheduleUpdateBanner.swift */,
+				C5A7000D2ED9000100000001 /* LiveDataStatus.swift */,
+				C5A700082ED9000100000001 /* BARTAlertsScreen.swift */,
 			);
 			path = "Home Screen";
 			sourceTree = "<group>";
@@ -212,6 +245,7 @@
 			children = (
 				C597BA7A2A842A2D00F2F839 /* IconBadge.swift */,
 				C5DD85C52A85676A00035F6B /* TimeDisplayText.swift */,
+				C5A700062ED9000100000001 /* LocationService.swift */,
 			);
 			path = Utility;
 			sourceTree = "<group>";
@@ -297,8 +331,10 @@
 				C5DD859B2A853B7600035F6B /* ArrivalCore.h */,
 				C5DD859C2A853B7600035F6B /* ArrivalCore.docc */,
 				C5DD85BA2A853BA300035F6B /* DataManager.swift */,
+				C5A700052ED9000100000001 /* TravelTime.swift */,
+				C5A700042ED9000100000001 /* Suggestions.swift */,
+				C5A700072ED9000100000001 /* BARTAlert.swift */,
 				C5DD85BF2A853F3F00035F6B /* DiskManager.swift */,
-				C5DD85C12A85400B00035F6B /* APIManager.swift */,
 				C5DD85C72A856EFE00035F6B /* RTManager.swift */,
 				C5DD85C92A856FA800035F6B /* gtfs-rt.pb.swift */,
 			);
@@ -472,7 +508,7 @@
 			);
 			mainGroup = C597BA3F2A8428AB00F2F839;
 			packageReferences = (
-				C5DD85912A853A3600035F6B /* XCRemoteSwiftPackageReference "Arrival-GTFS" */,
+				C5DD85912A853A3600035F6B /* XCLocalSwiftPackageReference "../../Arrival-GTFS" */,
 				C5DD85BC2A853BF400035F6B /* XCRemoteSwiftPackageReference "Disk" */,
 			);
 			productRefGroup = C597BA492A8428AB00F2F839 /* Products */;
@@ -538,9 +574,19 @@
 				C597BA4E2A8428AB00F2F839 /* ContentView.swift in Sources */,
 				C597BA7D2A842A6400F2F839 /* HomeScreen.swift in Sources */,
 				C5DD85C62A85676A00035F6B /* TimeDisplayText.swift in Sources */,
+				C5A700162ED9000100000001 /* LocationService.swift in Sources */,
 				C5DD85CC2A85DF1C00035F6B /* AppState.swift in Sources */,
 				C5007B552A8913B600125E65 /* TrainArrivalFullView.swift in Sources */,
 				C597BA7F2A842B2D00F2F839 /* DestinationBar.swift in Sources */,
+				C5A700132ED9000100000001 /* SettingsScreen.swift in Sources */,
+				C5A7001C2ED9000100000001 /* ArrivalSkeleton.swift in Sources */,
+				C5A7001B2ED9000100000001 /* ArrivalLegal.swift in Sources */,
+				C5A7001A2ED9000100000001 /* MachineLearningSettings.swift in Sources */,
+				C5A700192ED9000100000001 /* ScheduleSettings.swift in Sources */,
+				C5A700122ED9000100000001 /* TimeChooserView.swift in Sources */,
+				C5A700112ED9000100000001 /* ScheduleUpdateBanner.swift in Sources */,
+				C5A7001D2ED9000100000001 /* LiveDataStatus.swift in Sources */,
+				C5A700182ED9000100000001 /* BARTAlertsScreen.swift in Sources */,
 				C5DB96FA2A88415E004AD7CF /* ToStationChooser.swift in Sources */,
 				C5DD85C42A855EC900035F6B /* ArrivalCard.swift in Sources */,
 				C5BBD3E92A869D23004D3606 /* StationChooser.swift in Sources */,
@@ -572,12 +618,14 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				C5DD85C22A85400B00035F6B /* APIManager.swift in Sources */,
 				C5DD85C02A853F3F00035F6B /* DiskManager.swift in Sources */,
 				C5DD859D2A853B7600035F6B /* ArrivalCore.docc in Sources */,
 				C5DD85C82A856EFE00035F6B /* RTManager.swift in Sources */,
 				C5DD85CA2A856FA800035F6B /* gtfs-rt.pb.swift in Sources */,
 				C5DD85BB2A853BA300035F6B /* DataManager.swift in Sources */,
+				C5A700152ED9000100000001 /* TravelTime.swift in Sources */,
+				C5A700142ED9000100000001 /* Suggestions.swift in Sources */,
+				C5A700172ED9000100000001 /* BARTAlert.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -747,8 +795,9 @@
 				DEVELOPMENT_TEAM = 7M5JDZSYX7;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = "Arrival BETA";
+				INFOPLIST_KEY_CFBundleDisplayName = Arrival;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.navigation";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Arrival uses your location to show the closest stations and how long it takes to get to them";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -759,7 +808,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 4.0.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.ronanfuruta.arrival.beta;
+				PRODUCT_BUNDLE_IDENTIFIER = com.ronanfuruta.arrival;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
@@ -780,8 +829,9 @@
 				DEVELOPMENT_TEAM = 7M5JDZSYX7;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
-				INFOPLIST_KEY_CFBundleDisplayName = "Arrival BETA";
+				INFOPLIST_KEY_CFBundleDisplayName = Arrival;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.navigation";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Arrival uses your location to show the closest stations and how long it takes to get to them";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -792,7 +842,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 4.0.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.ronanfuruta.arrival.beta;
+				PRODUCT_BUNDLE_IDENTIFIER = com.ronanfuruta.arrival;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
@@ -1037,15 +1087,14 @@
 		};
 /* End XCConfigurationList section */
 
-/* Begin XCRemoteSwiftPackageReference section */
-		C5DD85912A853A3600035F6B /* XCRemoteSwiftPackageReference "Arrival-GTFS" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/ronan18/Arrival-GTFS.git";
-			requirement = {
-				branch = main;
-				kind = branch;
-			};
+/* Begin XCLocalSwiftPackageReference section */
+		C5DD85912A853A3600035F6B /* XCLocalSwiftPackageReference "../../Arrival-GTFS" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = "../../Arrival-GTFS";
 		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCRemoteSwiftPackageReference section */
 		C5DD85BC2A853BF400035F6B /* XCRemoteSwiftPackageReference "Disk" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/saoudrizwan/Disk.git";
@@ -1059,7 +1108,6 @@
 /* Begin XCSwiftPackageProductDependency section */
 		C5DD85B82A853B7D00035F6B /* ArrivalGTFS */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = C5DD85912A853A3600035F6B /* XCRemoteSwiftPackageReference "Arrival-GTFS" */;
 			productName = ArrivalGTFS;
 		};
 		C5DD85BD2A853BF400035F6B /* Disk */ = {

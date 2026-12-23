@@ -13,16 +13,12 @@ struct ContentView: View {
     var body: some View {
         HomeScreen().environmentObject(appState).onChange(of: scene, perform: {scene in
             if (scene == .active) {
+                self.appState.startTimer()
                 Task {
-                    
-                    await self.appState.cycle()
-                    self.appState.startTimer()
-                    
+                    await self.appState.refresh()
                 }
             } else {
-                if (self.appState.timer != nil) {
-                    self.appState.timer.invalidate()
-                }
+                self.appState.stopTimer()
             }
         })
         

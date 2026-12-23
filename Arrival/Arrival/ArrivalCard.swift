@@ -12,19 +12,17 @@ import ArrivalGTFS
 struct ArrivalCard: View {
     @EnvironmentObject var appState: AppState
     let arrival: Arrival
-    @State var color: Color
-
-    let redacted: Bool = false
-    init(arrival: Arrival) {
-        self.arrival = arrival
+    /// The line's color. For a trip, the first line taken.
+    var color: Color {
         switch arrival.type {
         case .train(let train):
-            self.color = Color(bartColor: train.route.routeColor)
-           
+            return Color(bartColor: train.route.routeColor)
         case .tripPlan(let trip):
-            self.color = Color(bartColor: trip.connections.first?.startStopTimeId)
+            return Color(bartColor: ArrivalDataManager.shared.routeColor(id: trip.connections.first?.routeId ?? ""))
         }
     }
+
+    let redacted: Bool = false
     var body: some View {
         HStack {
             Group {
@@ -37,20 +35,7 @@ struct ArrivalCard: View {
             }.padding(.leading, 20).padding([.vertical,.trailing]).foregroundColor(Color("TextColor"))
         }.cornerRadius(10).background(Color("CardBG")).overlay(HStack{Rectangle().frame(width: 10).foregroundColor(self.redacted ? Color.gray :color); Spacer()}).overlay(
             RoundedRectangle(cornerRadius: CGFloat(10.0)).stroke(Color("CardBorder"), lineWidth:3)
-        ).cornerRadius(10.0).task {
-            switch arrival.type {
-            case .train(_):
-                return
-               
-            case .tripPlan(let trip):
-                
-                if let firstStopTime = await ArrivalDataManager.shared.stopTime(by: trip.connections.first?.startStopTimeId ?? "") {
-                    let trip = await ArrivalDataManager.shared.trip(tripId: firstStopTime.tripId)
-                    let route = await ArrivalDataManager.shared.route(id: trip?.routeId ?? "")
-                    self.color = Color(bartColor: route?.routeColor)
-                }
-            }
-        }
+        ).cornerRadius(10.0)
      
     }
 }
@@ -61,6 +46,19 @@ struct ArrivalCard: View {
     }
 }
 */
+/// How many doors each car has. Shows nothing until BART says.
+private struct TrainDoors: View {
+    let type: TrainType?
+    var body: some View {
+        if let type = self.type, type != .unknown {
+            VStack(alignment:.trailing) {
+                Text("doors").font(.caption)
+                Text(type == .threeDoor ? "3" : "2").font(.headline)
+            }
+        }
+    }
+}
+
 struct ArrivalPlan: View {
     @EnvironmentObject var appState: AppState
     @State var direction: String = ""
@@ -73,10 +71,10 @@ struct ArrivalPlan: View {
                     HStack(spacing: 0) {
                         Text("direction ").font(.caption)
                        // Text(train?.stopTime.id ?? "no train")
-                        if(self.appState.realtimeStopTimes[train?.stopTime.id ?? ""] != nil) {
+                        if(self.appState.realtime(trip.connections.first?.startStopTimeId, on: trip.connections.first?.serviceDay ?? .now) != nil) {
                            
                        // Text(String(self.appState.realtimeStopTimes[train.stopTime.id]?.arrival.delay ?? 0)).font(.system(size: 9))
-                        Image(systemName: "wifi").font(.system(size: 9))
+                        LiveBadge()
                             
                         }
                     }
@@ -86,34 +84,15 @@ struct ArrivalPlan: View {
             
             }
             Spacer()
-            if (self.appState.realtimeTrips[train?.trip.tripId ?? ""] != nil && self.appState.realtimeTrips[train?.trip.tripId ?? ""]?.trainType ?? .unknown != .unknown) {
-            VStack(alignment:.trailing) {
-                Text("doors").font(.caption)
-                switch self.appState.realtimeTrips[train?.trip.tripId ?? ""]!.trainType {
-                case .threeDoor:
-                    Text("3").font(.headline)
-                case .twoDoor:
-                    Text("2").font(.headline)
-                case .unknown:
-                    Text("")
-                }
-                    
-                
-              //  Text("\(self.train.cars)").font(.headline)
-            }
-            }
+            TrainDoors(type: self.appState.realtime(trip.connections.first?.startStopTimeId, on: trip.connections.first?.serviceDay ?? .now)?.trainType)
             VStack(alignment:.trailing) {
              
                     
                     Text("departs").font(.caption)
-                if (self.train != nil) {
-                if(self.appState.realtimeStopTimes[train?.stopTime.id ?? ""] != nil) {
-                    TimeDisplayText(Date(bartTime: self.train!.stopTime.arrivalTime ) + TimeInterval(self.appState.realtimeStopTimes[train!.stopTime.id]?.arrival.delay ?? 0),mode: .etd)
-                } else {
-                    TimeDisplayText(Date(bartTime: self.train!.stopTime.arrivalTime),mode: .etd)
-                }
-                } else {
-                    TimeDisplayText(self.trip.connections.first?.startTime ?? Date(), mode: .etd)
+                TimeDisplayText(self.appState.departure(of: Arrival(type: .tripPlan(self.trip))), mode: self.appState.tripDepartTimeDisplayMode)
+            }.onTapGesture {
+                withAnimation {
+                    self.appState.tripDepartTimeDisplayMode =  self.appState.tripDepartTimeDisplayMode == .etd ? .timeTill : .etd
                 }
             }
             VStack(alignment:.trailing) {
@@ -121,8 +100,12 @@ struct ArrivalPlan: View {
                     
                     Text("arrives").font(.caption)
                
-                    TimeDisplayText(self.trip.connections.last?.endTime ?? Date(), mode: .etd)
+                    TimeDisplayText(self.trip.connections.last?.expectedEndTime ?? Date(), mode: self.appState.tripArriveTimeDisplayMode)
                 
+            }.onTapGesture {
+                withAnimation {
+                    self.appState.tripArriveTimeDisplayMode =  self.appState.tripArriveTimeDisplayMode == .etd ? .timeTill : .etd
+                }
             }
          
         }.transition(.opacity).task {
@@ -149,10 +132,10 @@ struct ArrivalTrain: View {
                
                     HStack(spacing: 0) {
                         Text("direction ").font(.caption)
-                        if(self.appState.realtimeStopTimes[train.stopTime.id] != nil) {
+                        if(self.appState.realtime(train.stopTime.id, on: train.stopTime.serviceDay ?? .now) != nil) {
                            
                        // Text(String(self.appState.realtimeStopTimes[train.stopTime.id]?.arrival.delay ?? 0)).font(.system(size: 9))
-                        Image(systemName: "wifi").font(.system(size: 9))
+                        LiveBadge()
                         }
                     }
                 
@@ -161,31 +144,18 @@ struct ArrivalTrain: View {
             
             }
             Spacer()
-            if (self.appState.realtimeTrips[train.trip.tripId] != nil && self.appState.realtimeTrips[train.trip.tripId]?.trainType ?? .unknown != .unknown) {
-            VStack(alignment:.trailing) {
-                Text("doors").font(.caption)
-                switch self.appState.realtimeTrips[train.trip.tripId]!.trainType {
-                case .threeDoor:
-                    Text("3").font(.headline)
-                case .twoDoor:
-                    Text("2").font(.headline)
-                case .unknown:
-                    Text("")
-                }
-                    
-                
-              //  Text("\(self.train.cars)").font(.headline)
-            }
-            }
+            TrainDoors(type: self.appState.realtime(train.stopTime.id, on: train.stopTime.serviceDay ?? .now)?.trainType)
             VStack(alignment:.trailing) {
              
                     
                     Text("departs").font(.caption)
                 
-                if(self.appState.realtimeStopTimes[train.stopTime.id] != nil) {
-                    TimeDisplayText(Date(bartTime: self.train.stopTime.arrivalTime) + TimeInterval(self.appState.realtimeStopTimes[train.stopTime.id]?.arrival.delay ?? 0),mode: .timeTill)
-                } else {
-                    TimeDisplayText(Date(bartTime: self.train.stopTime.arrivalTime),mode: .timeTill)
+                
+                    TimeDisplayText(self.appState.departure(of: Arrival(type: .train(self.train))), mode: self.appState.trainTimeDisplayMode)
+               
+            }.onTapGesture {
+                withAnimation {
+                    self.appState.trainTimeDisplayMode =  self.appState.trainTimeDisplayMode == .etd ? .timeTill : .etd
                 }
             }
          
@@ -222,7 +192,8 @@ extension Color {
 extension Color {
     init(bartColor: String?) {
         switch bartColor {
-        case "FFFFFF":
+        // Bus bridges are listed as black, which can't be seen in dark mode
+        case "FFFFFF", "000000", "", nil:
             self.init(.gray)
             return
         case "FFFF33":
@@ -232,9 +203,6 @@ extension Color {
         case "339933":
             self.init(.green)
             return */
-        case nil:
-            self.init(.black)
-            return
         default:
            // print("UNSUPPORTED COLOR", bartColor ?? "")
             self.init(hex: bartColor ?? "#ffffff")

@@ -7,6 +7,42 @@
 
 import Foundation
 import SwiftUI
+
+extension TimeZone {
+    /// BART's own time, which is what every time in the app is shown in.
+    static let bayArea = TimeZone(identifier: "America/Los_Angeles")!
+}
+extension Date {
+    private func bayFormat(_ template: String) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US")
+        formatter.timeZone = .bayArea
+        formatter.setLocalizedDateFormatFromTemplate(template)
+        return formatter.string(from: self)
+    }
+    /// For example "Thu, Dec 24"
+    var bayDay: String {
+        return self.bayFormat("EEEMMMd")
+    }
+    /// For example "Dec 24"
+    var bayShortDay: String {
+        return self.bayFormat("MMMd")
+    }
+    /// For example "Dec 24, 2026"
+    var bayFullDay: String {
+        return self.bayFormat("yMMMd")
+    }
+    /// For example "Dec 24, 8:05 AM"
+    var bayDayAndTime: String {
+        return self.bayFormat("MMMdjm")
+    }
+    var isTodayInBayArea: Bool {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .bayArea
+        return calendar.isDateInToday(self)
+    }
+}
+
 public struct TimeDisplayText: View {
     let font: Font
     let timeText: String
@@ -15,9 +51,10 @@ public struct TimeDisplayText: View {
         self.font = font
         let timeInterval = date.timeIntervalSinceNow
         
-        switch (mode) {
+        // Far away, such as the first train of the morning, a time is easier to read than hundreds of minutes
+        switch (timeInterval >= 100 * 60 ? .etd : mode) {
         case .timeTill:
-            if (timeInterval < 30) {
+            if (timeInterval < 60) {
                 self.timeText = "now"
                 self.timeUnit = ""
                 return
@@ -33,7 +70,7 @@ public struct TimeDisplayText: View {
                 return
             }
         case .etd:
-            if (timeInterval < 30) {
+            if (timeInterval < 60) {
                 self.timeText = "now"
                 self.timeUnit = ""
                 return
