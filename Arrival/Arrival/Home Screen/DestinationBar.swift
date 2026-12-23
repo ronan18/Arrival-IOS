@@ -34,7 +34,7 @@ public struct DestinationBar: View {
                         Image(systemName: "location.fill").resizable().aspectRatio(contentMode: .fill).frame(width: 8, height: 8)
                             }
                         }
-                        if (self.appState.stations.isEmpty) {
+                        if (self.appState.fromStation == nil && !self.appState.needsFromStation) {
                             Text("Station").font(.headline).redacted(reason: .placeholder).lineLimit(1)
                         } else if (self.appState.fromStation == nil) {
                            
@@ -50,14 +50,14 @@ public struct DestinationBar: View {
                     }
                     Spacer()
                 }
-            }.frame(width: navItemWidth).disabled(self.appState.stations.isEmpty)
+            }.frame(width: navItemWidth).disabled(self.appState.stations.isEmpty).siriStation(self.appState.fromStation?.stopId)
             Spacer()
             Button(action: {
                 self.appState.timeChooser = true
             }) {
                 VStack(alignment:.center) {
                     Text(self.timeCaption).font(.caption).lineLimit(1)
-                    if (self.appState.fromStation == nil) {
+                    if (self.appState.fromStation == nil && !self.appState.needsFromStation) {
                         Text("Now").font(.headline).redacted(reason: .placeholder)
                     } else if (self.appState.timeConfig.type == .now) {
                         Text("Now").font(.headline)
@@ -65,7 +65,7 @@ public struct DestinationBar: View {
                         TimeDisplayText(self.appState.timeConfig.time, mode: .etd)
                     }
                 }
-            }.disabled(self.appState.fromStation == nil)
+            }.disabled(self.appState.fromStation == nil).opacity(self.appState.needsFromStation ? 0.5 : 1)
             Spacer()
             Button(action: {
              self.appState.toStationChooser = true
@@ -80,7 +80,7 @@ public struct DestinationBar: View {
                      
                     }
                 }
-            }.frame(width: navItemWidth).disabled(self.appState.stations.isEmpty).frame(width: navItemWidth)
+            }.frame(width: navItemWidth).disabled(self.appState.fromStation == nil).opacity(self.appState.needsFromStation ? 0.5 : 1)
             
             
         }.foregroundColor(Color("LightText")).padding().background(Color("DestinationBar")).sheet(isPresented: self.$appState.fromStationChooser, content: {

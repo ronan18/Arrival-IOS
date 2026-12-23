@@ -6,6 +6,7 @@
 import Foundation
 import CoreLocation
 import ArrivalGTFS
+import ArrivalLive
 #if canImport(CreateML) && !targetEnvironment(simulator)
 import CoreML
 import CreateML
@@ -227,20 +228,24 @@ public extension Stop {
             return self.stopName
         }
     }
+    /// What else people call it, such as "Bay Point" for "Pittsburg / Bay Point".
+    var otherNames: [String] {
+        switch self.stopId {
+        case "SFIA":
+            return ["SFO", "San Francisco Airport", "San Francisco International Airport"]
+        case "OAKL":
+            return ["OAK", "Oakland Airport", "Oakland International Airport"]
+        default:
+            let parts = self.stopName.components(separatedBy: "/").map({ $0.trimmingCharacters(in: .whitespaces) })
+            return parts.count > 1 ? parts.filter({ !$0.isEmpty }) : []
+        }
+    }
 }
 
 public extension Trip {
     /// Where the train is going, such as "SFO Airport". BART's name for it can list places on the way first.
     var destination: String {
-        let destination = String((self.tripHeadsign ?? "").split(separator: " / ").last ?? "")
-        switch destination {
-        case "San Francisco International Airport", "San Francisco Int'l Airport":
-            return "SFO Airport"
-        case "Oakland Airport", "Oakland International Airport":
-            return "OAK Airport"
-        default:
-            return destination
-        }
+        return LiveNames.destination(headsign: self.tripHeadsign)
     }
 }
 
@@ -254,8 +259,19 @@ public enum StationSearch {
         }
         let exact = stations.filter({ Self.abbreviations(of: $0).contains(text) })
         return exact + stations.filter({station in
-            return !exact.contains(station) && (Self.simplified(station.stopName).contains(text) || Self.simplified(station.shortName).contains(text) || Self.abbreviations(of: station).contains(where: { $0.hasPrefix(text) }))
+            return !exact.contains(station) && (station.otherNames.contains(where: { Self.simplified($0).contains(text) }) || Self.simplified(station.stopName).contains(text) || Self.simplified(station.shortName).contains(text) || Self.abbreviations(of: station).contains(where: { $0.hasPrefix(text) }))
         })
+    }
+    /// The stations someone could mean when they say a name, such as "the Embarcadero station".
+    public static func spoken(_ stations: [Stop], _ text: String) -> [Stop] {
+        let filler: Set<String> = ["the", "bart", "station", "stop"]
+        let words = text.split(whereSeparator: { $0.isWhitespace }).filter({ !filler.contains($0.lowercased()) }).joined(separator: " ")
+        let results = Self.simplified(words).isEmpty ? [] : Self.results(stations, for: words)
+        // "SFO" is also in other names, but someone who says exactly that means the airport
+        guard let first = results.first, Self.abbreviations(of: first).contains(Self.simplified(words)) || Self.simplified(first.stopName) == Self.simplified(words) else {
+            return results
+        }
+        return [first]
     }
     private static func abbreviations(of station: Stop) -> [String] {
         let airports = ["SFIA": "sfo", "OAKL": "oak"]

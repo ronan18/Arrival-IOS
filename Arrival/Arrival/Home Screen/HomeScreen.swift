@@ -16,11 +16,15 @@ struct HomeScreen: View {
         VStack(spacing: 0) {
             ArrivalHeader().environmentObject(appState)
             DestinationBar().environmentObject(appState)
+            ActiveTripBar()
             if (self.appState.scheduleUpdateStyle == .large) {
                 ScheduleUpdateBanner(update: self.appState.scheduleUpdate, style: .large)
             }
             VStack {
             LiveDataStatus(source: self.appState.realtimeSource)
+            if (self.appState.needsFromStation) {
+                AuthorizeLocationView().environmentObject(appState)
+            } else {
             if (self.appState.toStation == nil) {
                 Picker(selection: .init(get: {self.appState.directionFilter}, set: {self.appState.chooseDirection($0)}), label: Text("Train Direction")) {
                     Text("Northbound").tag(TrainDirection?.some(.north))
@@ -39,7 +43,7 @@ struct HomeScreen: View {
                     Button(action: {
                         self.appState.arrivalToDisplay = arrival
                     }) {
-                        ArrivalCard(arrival: arrival).padding(.vertical, 2).environmentObject(appState)
+                        ArrivalCard(arrival: arrival).padding(.vertical, 2).environmentObject(appState).siriTrain(arrival.train?.stopTime.id, on: arrival.train?.stopTime.serviceDay)
                     }
                     
                     
@@ -60,6 +64,7 @@ struct HomeScreen: View {
             }.refreshable {
                 await self.appState.cycle()
             }
+            }
             }.padding().sheet(item: self.$appState.arrivalToDisplay, content: {arrival in
                 ArrivalFullView(arrival: arrival).environmentObject(appState)
             })
@@ -71,7 +76,7 @@ struct HomeScreen: View {
             }
         }.onChange(of: self.scenePhase) {phase in
             if (phase == .active) {
-                self.appState.refreshLocation(askPermission: false)
+                self.appState.refreshLocation()
             }
         }
         

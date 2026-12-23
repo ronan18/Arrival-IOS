@@ -61,7 +61,7 @@ struct TrainArrivalFullView: View {
                     }
                     
                 }
-            }.navigationTitle(train.route.routeShortName ?? "").navigationBarItems(trailing: Button(action: {
+            }.siriTrain((self.selected ?? self.train.stopTime).id, on: (self.selected ?? self.train.stopTime).serviceDay).navigationTitle(train.route.routeShortName ?? "").navigationBarItems(trailing: Button(action: {
                 self.appState.arrivalToDisplay = nil
             }){
                 Text("Close")

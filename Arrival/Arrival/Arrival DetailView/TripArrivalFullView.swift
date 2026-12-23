@@ -12,6 +12,12 @@ import ArrivalCore
 struct TripArrivalFullView: View {
     @EnvironmentObject var appState: AppState
     var trip: TripPlan
+    @State var starting = false
+    @State var startFailed = false
+    /// Whether it is close enough to start. A trip for tomorrow can't be followed yet.
+    var startsSoon: Bool {
+        return self.trip.connections.first!.expectedStartTime.timeIntervalSinceNow < 2 * 60 * 60 && self.trip.connections.last!.expectedEndTime > .now
+    }
     /// What to do before the first train. Waiting only makes sense for one that is coming soon.
     var beforeTrip: String {
         let start = self.trip.connections.first!.expectedStartTime
@@ -50,12 +56,29 @@ struct TripArrivalFullView: View {
                         Divider()
                     }.background(Color("TripDetailsBar"))) {
                         VStack {
+                            if (self.startsSoon) {
+                                Button(action: {
+                                    self.starting = true
+                                    Task {
+                                        if (await ActiveTrip.shared.start(self.trip)) {
+                                            self.appState.arrivalToDisplay = nil
+                                        } else {
+                                            self.startFailed = true
+                                        }
+                                        self.starting = false
+                                    }
+                                }) {
+                                    Label("start trip", systemImage: "tram.fill").font(.headline).frame(maxWidth: .infinity)
+                                }.buttonStyle(.borderedProminent).controlSize(.large).disabled(self.starting).padding(.top, 10).alert("This trip isn't in the schedule anymore", isPresented: self.$startFailed) {
+                                    Button("OK", role: .cancel) {}
+                                }
+                            }
                             Text("\(Image(systemName: "clock")) \(self.beforeTrip)").font(.subheadline).multilineTextAlignment(.center)
                             
                             ForEach(self.trip.steps) {step in
                                 switch step {
                                 case .ride(let ride):
-                                    PlanRideStep(ride:ride).environmentObject(appState)
+                                    PlanRideStep(ride: ride, startDelay: self.trip.connections.first(where: { $0.startStopTimeId == ride.startStopTime })?.startDelay ?? 0, endDelay: self.trip.connections.first(where: { $0.endStopTimeId == ride.endStopTime })?.endDelay ?? 0).environmentObject(appState)
                                 case .tranfer(let transfer):
                                     let station = ArrivalDataManager.shared.stations.byStopID(transfer.station)?.shortName ?? ""
                                     Text(transfer.isConnector ? "change trains at \(station)" : "wait for \(Int(transfer.duration / 60)) min at \(station)").font(.subheadline).multilineTextAlignment(.center)
@@ -85,6 +108,15 @@ struct PlanRideStep: View {
     @State var expanded = false
    
     var ride: TripPlanRide
+    /// The delays the trip was planned with. BART doesn't predict every stop, but a late train stays late.
+    var startDelay: TimeInterval = 0
+    var endDelay: TimeInterval = 0
+    var departs: Date {
+        return self.date(self.start?.departureTime) + (self.appState.realtime(self.start?.id, on: self.ride.serviceDay)?.departure ?? self.startDelay)
+    }
+    var arrives: Date {
+        return self.date(self.end?.arrivalTime) + (self.appState.realtime(self.end?.id, on: self.ride.serviceDay)?.arrival ?? self.endDelay)
+    }
     /// The moment of a GTFS time on the day of this ride.
     func date(_ time: String?) -> Date {
         return Date(bartTime: time ?? "25:00", on: self.ride.serviceDay)
@@ -108,10 +140,10 @@ struct PlanRideStep: View {
                     LiveBadge()
                         
                     }
-                    TimeDisplayText(self.date(start?.departureTime) + ((self.appState.realtime(start?.id, on: self.ride.serviceDay)?.departure ?? 0)), mode: .etd)
+                    TimeDisplayText(self.departs, mode: .etd)
                 }
                 if (self.intermediates.count > 0 && self.end != nil && self.start != nil) {
-                    DisclosureGroup("\(Int(self.date(end!.arrivalTime).timeIntervalSince(self.date(start!.departureTime)) / 60)) min, \(self.intermediates.count) stops", isExpanded: self.$expanded) {
+                    DisclosureGroup("\(Int(self.arrives.timeIntervalSince(self.departs) / 60)) min, \(self.intermediates.count) \(self.intermediates.count == 1 ? "stop" : "stops")", isExpanded: self.$expanded) {
                         ForEach(intermediates.sorted(by: {a, b in
                             return a.arrivalTime < b.arrivalTime
                         })) {stopTime in
@@ -133,7 +165,7 @@ struct PlanRideStep: View {
                         HStack(alignment: .firstTextBaseline, spacing: 0) {
                           
                            
-                            Text(String(Int(self.date(end!.arrivalTime).timeIntervalSince(self.date(start!.departureTime)) / 60))).font(.subheadline)
+                            Text(String(Int(self.arrives.timeIntervalSince(self.departs) / 60))).font(.subheadline)
                             Text(" min").font(.caption)
                             Spacer()
                         }.padding(.vertical, 2)
@@ -151,7 +183,7 @@ struct PlanRideStep: View {
                     LiveBadge()
                         
                     }
-                    TimeDisplayText(self.date(end?.arrivalTime) + ((self.appState.realtime(end?.id, on: self.ride.serviceDay)?.arrival ?? 0)), mode: .etd)
+                    TimeDisplayText(self.arrives, mode: .etd)
                 }
             }.padding(.leading, 20).padding([.vertical,.trailing]).foregroundColor(Color("TextColor"))
         }.cornerRadius(10).background(Color("CardBG")).overlay(HStack{Rectangle().frame(width: 10).foregroundColor(self.redacted ? Color.gray : Color(bartColor: self.route?.routeColor)); Spacer()}).overlay(

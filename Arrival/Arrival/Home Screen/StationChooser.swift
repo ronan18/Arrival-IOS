@@ -32,7 +32,9 @@ struct FromStationChooser: View {
                 Text("Close").foregroundColor(Color("TextColor"))
             }).navigationBarTitleDisplayMode(.large)
         }.onAppear {
-            self.appState.refreshLocation(askPermission: true)
+            self.search = self.appState.fromStationSearch
+            self.appState.fromStationSearch = ""
+            self.appState.refreshLocation()
         }
     }
 }

@@ -163,6 +163,16 @@ struct ArrivalTrain: View {
     }
 }
 
+extension Arrival {
+    /// The train, unless this is a trip.
+    var train: Train? {
+        guard case .train(let train) = self.type else {
+            return nil
+        }
+        return train
+    }
+}
+
 extension Color {
     init(hex: String) {
         let hex = hex.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)

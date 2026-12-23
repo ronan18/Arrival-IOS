@@ -10,15 +10,27 @@ import SwiftUI
 struct ContentView: View {
     @EnvironmentObject var appState: AppState
     @Environment(\.scenePhase) var scene: ScenePhase
+    @ObservedObject var trip = ActiveTrip.shared
     var body: some View {
-        HomeScreen().environmentObject(appState).onChange(of: scene, perform: {scene in
+        ZStack {
+            HomeScreen().environmentObject(appState).accessibilityHidden(self.trip.isShowing)
+            if (self.trip.isShowing) {
+                TripScreen().environmentObject(appState).transition(.move(edge: .bottom)).zIndex(1)
+            }
+        }.onOpenURL(perform: {link in
+            Task {
+                await self.appState.open(link)
+            }
+        }).onChange(of: scene, perform: {scene in
             if (scene == .active) {
                 self.appState.startTimer()
+                self.trip.startTimer()
                 Task {
                     await self.appState.refresh()
                 }
             } else {
                 self.appState.stopTimer()
+                self.trip.stopTimer()
             }
         })
         

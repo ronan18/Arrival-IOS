@@ -36,6 +36,10 @@ extension Date {
     var bayDayAndTime: String {
         return self.bayFormat("MMMdjm")
     }
+    /// For example "8:05 AM"
+    var bayTime: String {
+        return self.bayFormat("jm")
+    }
     var isTodayInBayArea: Bool {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = .bayArea

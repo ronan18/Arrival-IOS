@@ -36,6 +36,13 @@ public class ArrivalDataManager {
     /// The only station whose trains are in the schedule so far, or nil once all of it is there.
     private var boardStation: String? = nil
     private var waitingForSchedule: [CheckedContinuation<Void, Never>] = []
+    private var scheduleLoad: Task<Void, Never>? = nil
+    /// The only station the predictions in use were matched with, or nil if it was the whole schedule.
+    private var realtimeStation: String? = nil
+    /// Whether all but one station's trains could still be missing, so that finding nothing about a train means nothing.
+    public var isLoadingTrains: Bool {
+        return self.scheduleLock.withLock { self.currentSchedule == nil || self.boardStation != nil || self.realtimeStation != nil }
+    }
     
     private var currentRealtime: RealtimeUpdates? = nil
     /// What trips are planned around. Replaced as a whole, like the schedule.
@@ -48,6 +55,30 @@ public class ArrivalDataManager {
     /// are worse than none.
     private var recentRealtime: RealtimeUpdates? {
         return self.realtime.flatMap({ Self.isUsable($0.day) ? $0 : nil })
+    }
+    /// Whether BART made its predictions recently enough to call them live.
+    var isRealtimeLive: Bool {
+        return (self.realtime?.day.timeIntervalSinceNow ?? -.infinity) > -5 * 60
+    }
+    /// How late a train is expected to be at one of its stops. BART only predicts today's trains.
+    func delay(of stopTimeId: String, on serviceDay: Date) -> RealtimeUpdates.Delay? {
+        return serviceDay.isInCurrentServiceDay ? self.recentRealtime?.delays[stopTimeId] : nil
+    }
+    /// The platforms trains are really using, by stop time. BART only lists them for today's trains.
+    private var currentPlatforms: [String: String] = [:]
+    func platform(of stopTimeId: String) -> String? {
+        return self.scheduleLock.withLock { self.currentPlatforms[stopTimeId] }
+    }
+    /// Whether BART has canceled a train, or nil if there are no recent predictions for that day.
+    func isCanceled(tripId: String, on serviceDay: Date) -> Bool? {
+        guard serviceDay.isInCurrentServiceDay, let realtime = self.recentRealtime else {
+            return nil
+        }
+        return realtime.cancelledTrips.contains(tripId)
+    }
+    /// Whether a train won't stop at one of its stops.
+    func isSkipped(stopTimeId: String, on serviceDay: Date) -> Bool {
+        return serviceDay.isInCurrentServiceDay && self.recentRealtime?.skippedStops.contains(stopTimeId) == true
     }
     private static func isUsable(_ predicted: Date) -> Bool {
         return predicted.timeIntervalSinceNow > -30 * 60
@@ -138,7 +169,11 @@ public class ArrivalDataManager {
         let schedule = ArrivalGTFSCore(db: db)
         // Enough to fill the screen when only one direction is shown
         schedule.defaultResultLength = 30
-        let (waiting, feed) = self.scheduleLock.withLock {
+        let (waiting, feed) = self.scheduleLock.withLock {() -> ([CheckedContinuation<Void, Never>], TransitRealtime_FeedMessage?) in
+            // The whole schedule can finish first, when Siri and the app both start loading
+            if (station != nil && self.currentSchedule != nil && self.boardStation == nil) {
+                return ([], nil)
+            }
             self.currentSchedule = schedule
             self.boardStation = station
             let waiting = station == nil ? self.waitingForSchedule : []
@@ -149,6 +184,11 @@ public class ArrivalDataManager {
         }
         if let feed = feed {
             await self.handleRTUpdate(feed)
+        }
+        if (station == nil) {
+            self.scheduleLock.withLock {
+                self.realtimeStation = nil
+            }
         }
         waiting.forEach({ $0.resume() })
     }
@@ -179,7 +219,21 @@ public class ArrivalDataManager {
         return chosen
     }
     /// Loads the schedule saved on this device. Works offline.
+    /// Only does so once, so anything that needs it can call this.
     public func loadData() async {
+        let load: Task<Void, Never> = self.scheduleLock.withLock {
+            if let load = self.scheduleLoad {
+                return load
+            }
+            let load = Task {
+                await self.loadSchedule()
+            }
+            self.scheduleLoad = load
+            return load
+        }
+        await load.value
+    }
+    private func loadSchedule() async {
         let db = await self.feed.load()
         await self.setSchedule(db)
         self.saveBoards(db)
@@ -284,13 +338,13 @@ public class ArrivalDataManager {
     
      func handleRTUpdate(_ feedMessage: TransitRealtime_FeedMessage) async {
          //print(feedMessage)
-         let (isNewest, schedule) = self.scheduleLock.withLock {
+         let (isNewest, schedule, onlyStation) = self.scheduleLock.withLock {() -> (Bool, ArrivalGTFSCore?, String?) in
              // Saved predictions can turn up after newer ones
              if let last = self.lastFeed, last.header.timestamp > feedMessage.header.timestamp {
-                 return (false, self.currentSchedule)
+                 return (false, self.currentSchedule, self.boardStation)
              }
              self.lastFeed = feedMessage
-             return (true, self.currentSchedule)
+             return (true, self.currentSchedule, self.boardStation)
          }
          guard isNewest, let schedule = schedule else {
              // Without a schedule yet, it is used as soon as there is one to match it with
@@ -302,6 +356,7 @@ public class ArrivalDataManager {
              return
          }
          var rtStopTimes: [String: StopTimeUpdate] = [:]
+         var platforms: [String: String] = [:]
          var updates = RealtimeUpdates(day: predicted)
          let tripUpdates = feedMessage.entity.filter({ $0.hasTripUpdate }).map({ $0.tripUpdate })
          let isScheduled = {(update: TransitRealtime_TripUpdate) in schedule.db.trips.byTripID(update.trip.tripID) != nil }
@@ -351,6 +406,7 @@ public class ArrivalDataManager {
                        departure = Int32(clamping: stopTimeUpdate.departure.time - Int64(Date(bartTime: stopTime.departureTime, on: predicted).timeIntervalSince1970))
                    }
                }
+               platforms[id] = stopTimeUpdate.stopID
                updates.delays[id] = .init(arrival: TimeInterval(arrival), departure: TimeInterval(departure))
               
                rtStopTimes[id] = StopTimeUpdate(stopId: id, arrival: TimeInterval(arrival), departure: TimeInterval(departure), arrivalUncertaintity: TimeInterval(stopTimeUpdate.arrival.uncertainty), departureUncertaintity: TimeInterval(stopTimeUpdate.departure.uncertainty), trainType: trainType)
@@ -359,6 +415,10 @@ public class ArrivalDataManager {
         }
          print("realtime updates for", rtStopTimes.count, "stops")
          self.realtime = updates
+         self.scheduleLock.withLock {
+             self.currentPlatforms = platforms
+             self.realtimeStation = onlyStation
+         }
          await self.rtUpdateHandler(RealtimeState(stopTimes: rtStopTimes))
     }
 }

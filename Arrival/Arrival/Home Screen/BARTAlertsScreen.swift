@@ -18,7 +18,7 @@ struct BARTAlertsScreen: View {
                         Text("Couldn't check for new alerts. These may be out of date.").font(.caption).foregroundColor(.gray).listRowSeparator(.hidden).listRowInsets(EdgeInsets())
                     }
                     ForEach(alerts) {alert in
-                        BARTAlertCard(alert: alert).listRowSeparator(.hidden).listRowInsets(EdgeInsets()).padding(.vertical, 5)
+                        BARTAlertCard(alert: alert).siriAlert(alert.id).listRowSeparator(.hidden).listRowInsets(EdgeInsets()).padding(.vertical, 5)
                     }
                 } else if (self.appState.alertsFailed) {
                     self.message("Couldn't Load Alerts", "Check your internet connection, then pull down to try again.", icon: "wifi.exclamationmark", color: .gray)

@@ -37,6 +37,8 @@ public class AppState: ObservableObject {
     @Published var scheduleUpdateStyle: ScheduleUpdateBanner.Style = .large
     
     @Published var fromStation: Stop? = nil
+    /// What the list of from stations starts out searching for
+    var fromStationSearch = ""
     @Published var toStation: Stop? = nil
     
     @Published var stations: [Stop] = []
@@ -58,6 +60,9 @@ public class AppState: ObservableObject {
     
     @Published var location: CLLocation? = nil
     @Published var closestStation: Stop? = nil
+    @Published var locationAccess: LocationAccess
+    /// Whether the last try at finding the location didn't work
+    @Published private var locationFailed = false
     /// Whether the from station follows the closest one. Choosing a different station yourself ends that.
     private var followClosestStation = true
     private let locationService = LocationService()
@@ -74,7 +79,10 @@ public class AppState: ObservableObject {
             self.sortArrivals()
         }
     }
+    /// The one the app's screens use, for when Siri opens something in the app.
+    static let shared = AppState()
     init() {
+        self.locationAccess = self.locationService.access
         // Straight away, rather than when the first screen appears
         Task {
             await self.setup()
@@ -86,7 +94,22 @@ public class AppState: ObservableObject {
         ArrivalDataManager.shared.rtUpdateHandler = {[weak self] latest in
             self?.handleRTUpdates(latest)
         }
+        self.locationService.onAccessChange = {[weak self] access in
+            guard self?.locationAccess != access else {
+                return
+            }
+            withAnimation {
+                self?.locationAccess = access
+                self?.locationFailed = false
+            }
+        }
+        self.locationService.onFailure = {[weak self] in
+            withAnimation {
+                self?.locationFailed = true
+            }
+        }
         self.locationService.onUpdate = {location in
+            self.locationFailed = false
             self.setLocation(location)
             Task {
                 await self.goToClosestStation()
@@ -117,10 +140,14 @@ public class AppState: ObservableObject {
         Task {
             await self.refreshAlerts()
         }
-        self.refreshLocation(askPermission: true)
+        self.refreshLocation()
         let location = self.locationService.lastKnown
         if (await ArrivalDataManager.shared.loadBoard(for: { StationOrder.start($0, near: location) }) != nil) {
             self.useStations(near: location)
+            // Both station lists can be used before the rest of the schedule is ready
+            Task {
+                await self.updateStationSuggestions()
+            }
             await self.cycleFetchTrains()
         }
         await ArrivalDataManager.shared.loadData()
@@ -128,6 +155,7 @@ public class AppState: ObservableObject {
         self.scheduleSummary = await ArrivalDataManager.shared.scheduleSummary()
         self.startTimer()
         self.scheduleUpdate = .idle
+        self.shareStations()
         await withTaskGroup(of: Void.self) { group in
             group.addTask {
                 await self.cycle()
@@ -154,12 +182,15 @@ public class AppState: ObservableObject {
     }
     private func useStations(near location: CLLocation?) {
         self.stations = ArrivalDataManager.shared.stations.all
-        self.fromStationSuggestions = self.stations
+        if (self.fromStationSuggestions.isEmpty) {
+            self.fromStationSuggestions = self.stations
+        }
         if let location = location {
             self.setLocation(location)
         }
         if (self.fromStation == nil) {
-            self.fromStation = StationOrder.start(self.stations, near: location)
+            // Stays empty without a location. A station that isn't close by would only be misleading.
+            self.fromStation = self.closestStation
         }
     }
     /// Picks up BART's new schedule if there is one.
@@ -220,13 +251,17 @@ public class AppState: ObservableObject {
         
         let stations = ArrivalDataManager.shared.stations
         self.stations = stations.all
-        self.closestStation = self.closestStation.flatMap { stations.byStopID($0.stopId) }
-        self.fromStation = self.fromStation.flatMap { stations.byStopID($0.stopId) } ?? self.stations.first
+        if let location = self.location {
+            self.setLocation(location)
+        }
+        // The closest station if there wasn't one yet, or if it is gone
+        self.fromStation = self.fromStation.flatMap { stations.byStopID($0.stopId) } ?? self.closestStation
         self.toStation = self.toStation.flatMap { stations.byStopID($0.stopId) }
         if (self.toStation == nil) {
             self.timeConfig = TripTime(type: .now)
         }
         await self.updateStationSuggestions()
+        self.shareStations()
         // Old enough to be replaced, but recent enough to stay on screen until then
         self.lastServerFetch = .now - 150
         await self.cycle()
@@ -308,6 +343,7 @@ public class AppState: ObservableObject {
         }
         self.cycling = false
         await self.updateArrivals()
+        await self.updateStationActivity()
        
     }
     /// Looks again with the latest delays, so late trains stay and changes that no longer work go.
@@ -405,6 +441,7 @@ public class AppState: ObservableObject {
     func chooseDirection(_ direction: TrainDirection?) {
         self.suggestDirectionNext = false
         self.directionFilter = direction
+        self.turnStationActivity()
         guard let direction = direction, let station = self.fromStation else {
             return
         }
@@ -415,6 +452,14 @@ public class AppState: ObservableObject {
     /// Picks the direction someone usually wants at this station, or the only one that has trains.
     private func suggestDirection() async {
         guard self.suggestDirectionNext, let station = self.fromStation, !self.arrivals.isEmpty else {
+            return
+        }
+        // Someone already chose one for the Lock Screen, so show the same here
+        if let shown = LiveUpdates.shared.station, shown.station == station.stopId {
+            self.suggestDirectionNext = false
+            withAnimation {
+                self.directionFilter = shown.direction?.train
+            }
             return
         }
         let directions = Set(self.arrivals.compactMap({arrival -> TrainDirection? in
@@ -442,8 +487,23 @@ public class AppState: ObservableObject {
         }
         await SuggestionService.shared.logDestination(from: from.stopId, to: to.stopId)
     }
-    func refreshLocation(askPermission: Bool) {
-        self.locationService.refresh(askPermission: askPermission)
+    /// Whether someone has to allow the location or choose a station before there are trains to show.
+    var needsFromStation: Bool {
+        return self.fromStation == nil && (self.locationAccess != .allowed || self.locationFailed)
+    }
+    func refreshLocation() {
+        self.locationService.refresh()
+    }
+    /// Called when someone wants to use their location. Asks for permission if that hasn't been done yet.
+    func useLocation() {
+        if (self.locationAccess == .notAsked) {
+            self.locationService.askPermission()
+        } else {
+            withAnimation {
+                self.locationFailed = false
+            }
+            self.locationService.refresh()
+        }
     }
     private func setLocation(_ location: CLLocation) {
         self.location = location
@@ -483,8 +543,103 @@ public class AppState: ObservableObject {
     func sortArrivals() {
         self.arrivals = arrivals.map({ ($0, self.departure(of: $0)) }).filter({ $0.1 > .now - 30 }).sorted(by: { $0.1 < $1.1 }).map({ $0.0 })
     }
+    private func shareStations() {
+        let stations = self.stations
+        Task(priority: .utility) {
+            await SiriSharing.shareStations(stations)
+        }
+    }
+    /// Shows a station's trains, whatever was on screen before.
+    func open(_ station: Stop) async {
+        self.closeSheets()
+        self.toStation = nil
+        self.timeConfig = TripTime(type: .now)
+        self.followClosestStation = station == self.closestStation
+        await self.showFromStation(station)
+    }
+    /// Shows ways to get from one station to another, whatever was on screen before.
+    func plan(from: String, to: String) async {
+        self.closeSheets()
+        guard let from = ArrivalDataManager.shared.stations.byStopID(from), let to = ArrivalDataManager.shared.stations.byStopID(to), from != to else {
+            return
+        }
+        self.followClosestStation = false
+        self.arrivals = []
+        self.lastServerFetch = .distantPast
+        self.timeConfig = TripTime(type: .now)
+        self.fromStation = from
+        self.toStation = to
+        await self.cycle()
+        await self.updateStationSuggestions()
+    }
+    /// Opens what someone tapped in a Live Activity.
+    func open(_ link: URL) async {
+        switch link.host {
+        case "trip":
+            self.closeSheets()
+            withAnimation {
+                ActiveTrip.shared.isShowing = ActiveTrip.shared.plan != nil
+            }
+        case "station":
+            withAnimation {
+                ActiveTrip.shared.isShowing = false
+            }
+            // The app may only just be opening
+            for _ in 0..<50 where self.stations.isEmpty {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+            }
+            if let station = ArrivalDataManager.shared.stations.byStopID(link.lastPathComponent) {
+                await self.open(station)
+            }
+        default:
+            return
+        }
+    }
+    /// Puts the next trains here on the Lock Screen, in the chosen direction.
+    func startStationActivity() async {
+        guard let station = self.fromStation else {
+            return
+        }
+        let direction = self.directionFilter
+        let status = await ArrivalDataManager.shared.liveStation(station, direction: direction)
+        await LiveUpdates.shared.start(StationAttributes(station: station.stopId, name: station.shortName, direction: direction?.live), status: status)
+    }
+    private var stationActivityTurn: Task<Void, Never>? = nil
+    /// Has this station's Live Activity follow the chosen direction. What one is about can't change, so it starts over.
+    private func turnStationActivity() {
+        let previous = self.stationActivityTurn
+        self.stationActivityTurn = Task {
+            // One at a time, so that switching quickly doesn't leave two of them
+            await previous?.value
+            guard let shown = LiveUpdates.shared.station, shown.station == self.fromStation?.stopId, shown.direction != self.directionFilter?.live else {
+                return
+            }
+            await self.startStationActivity()
+        }
+    }
+    private func updateStationActivity() async {
+        guard let shown = LiveUpdates.shared.station, let station = ArrivalDataManager.shared.stations.byStopID(shown.station) else {
+            return
+        }
+        await LiveUpdates.shared.update(await ArrivalDataManager.shared.liveStation(station, direction: shown.direction?.train))
+    }
+    /// Opens the list of stations to leave from, already searching.
+    func search(for text: String) {
+        self.closeSheets()
+        self.fromStationSearch = text
+        self.fromStationChooser = true
+    }
+    private func closeSheets() {
+        self.fromStationChooser = false
+        self.toStationChooser = false
+        self.timeChooser = false
+        self.arrivalToDisplay = nil
+    }
     /// Called when someone chooses the from station.
     func updateFromStation(_ station: Stop) async {
+        if (self.toStation == nil) {
+            SiriSharing.looked(at: station)
+        }
         self.followClosestStation = station == self.closestStation
         await self.showFromStation(station)
     }
@@ -518,6 +673,9 @@ public class AppState: ObservableObject {
         }
         self.arrivals = []
         self.lastServerFetch = .distantPast
+        if let from = self.fromStation, let to = station {
+            SiriSharing.planned(from: from, to: to)
+        }
         self.toStation = station
         if (station == nil) {
             self.timeConfig = TripTime(type: .now)

@@ -12,6 +12,7 @@ struct MachineLearningSettings: View {
     @State var destinationChoices = 0
     @State var resetDirections = false
     @State var resetDestinations = false
+    @AppStorage(SiriSharing.key) var shareWithSiri = true
     
     func countChoices() async {
         self.directionChoices = await SuggestionService.shared.directionCount
@@ -51,6 +52,17 @@ struct MachineLearningSettings: View {
                             await self.countChoices()
                         }
                     }
+                }
+            }
+            if #available(iOS 27.0, *) {
+                Section(header: Text("Siri"), footer: Text("Shares the stations and trips you choose with iOS, so Siri and Spotlight can suggest them. Turning this off also removes what was already shared.").foregroundColor(.gray)) {
+                    Toggle("Siri suggestions", isOn: self.$shareWithSiri).onChange(of: self.shareWithSiri, perform: {isOn in
+                        if (!isOn) {
+                            Task {
+                                await SiriSharing.forget()
+                            }
+                        }
+                    })
                 }
             }
         }.foregroundColor(Color("TextColor")).navigationTitle("Machine Learning").task {
