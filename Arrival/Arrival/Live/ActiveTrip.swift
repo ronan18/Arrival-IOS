@@ -22,6 +22,8 @@ final class ActiveTrip: ObservableObject {
         var marks: [String]?
         /// When the trip was meant to be over as it was started. Missing in what older versions saved.
         var due: Int?
+        /// When the trip was started. Missing in what older versions saved.
+        var began: Int?
         /// So that it's there right away when the app opens again.
         var backup: Backup?
     }
@@ -54,6 +56,8 @@ final class ActiveTrip: ObservableObject {
     
     /// When the trip was meant to be over as it was started, even if it has changed to other trains since.
     private(set) var due: Int? = nil
+    /// When someone started the trip. The wait for the first train counts from then. Nil if an older version started it.
+    private(set) var began: Int? = nil
     /// How many seconds later than that it got there, or fewer than none if it was early. Nil if BART never said when the last
     /// train would, because then there's only the schedule.
     var lateness: Int? {
@@ -109,6 +113,7 @@ final class ActiveTrip: ObservableObject {
         }
         self.plan = saved.plan
         self.due = saved.due ?? saved.plan.to.arrives
+        self.began = saved.began
         self.marks = Set(saved.marks ?? [])
         self.trains = saved.trains
         self.status = status
@@ -120,7 +125,8 @@ final class ActiveTrip: ObservableObject {
         return Int(Date.now.timeIntervalSince1970)
     }
     
-    func start(_ trip: TripPlan) async -> Bool {
+    /// - Parameter anchor: the card it is started from, for the trip to grow out of.
+    func start(_ trip: TripPlan, from anchor: TripStartAnchor? = nil) async -> Bool {
         guard let plan = await ArrivalDataManager.shared.livePlan(for: trip) else {
             Usage.fail(.tripStart)
             return false
@@ -130,11 +136,17 @@ final class ActiveTrip: ObservableObject {
         TripLog.add("START \(Self.describe(plan)), location \(TripLocator.isOn ? "on" : "off")")
         self.trains = ArrivalDataManager.shared.liveTrains(for: plan)
         self.due = plan.to.arrives
+        self.began = Self.now
         let status = plan.status(trains: self.trains, at: Self.now)
-        withAnimation {
+        let show = {
             self.plan = plan
             self.status = status
             self.isShowing = true
+        }
+        if (anchor.map({ TripUnfolding.shared.run(trip, from: $0, show: show) }) != true) {
+            withAnimation {
+                show()
+            }
         }
         self.save()
         self.open()
@@ -764,7 +776,7 @@ final class ActiveTrip: ObservableObject {
         return status.phase == .riding ? leg.to.station : leg.from.station
     }
     private func save() {
-        guard let plan = self.plan, let data = try? JSONEncoder().encode(Saved(plan: plan, trains: self.trains, marks: self.marks.sorted(), due: self.due, backup: self.backup)) else {
+        guard let plan = self.plan, let data = try? JSONEncoder().encode(Saved(plan: plan, trains: self.trains, marks: self.marks.sorted(), due: self.due, began: self.began, backup: self.backup)) else {
             return
         }
         UserDefaults.standard.set(data, forKey: Self.key)

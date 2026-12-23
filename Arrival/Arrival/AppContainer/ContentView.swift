@@ -11,10 +11,11 @@ struct ContentView: View {
     @EnvironmentObject var appState: AppState
     @Environment(\.scenePhase) var scene: ScenePhase
     @ObservedObject var trip = ActiveTrip.shared
+    @ObservedObject var unfolding = TripUnfolding.shared
     var body: some View {
         ZStack {
             HomeScreen().environmentObject(appState).accessibilityHidden(self.trip.isShowing)
-            if let plan = self.trip.plan, let status = self.trip.status {
+            if let plan = self.trip.plan, let status = self.trip.status, !self.unfolding.isRunning {
                 TripSurface(plan: plan, status: status, collapsed: self.trip.isShowing ? 0 : 1).environmentObject(appState).transition(.move(edge: .bottom)).zIndex(1)
             }
         }.overlay(alignment: .top) {

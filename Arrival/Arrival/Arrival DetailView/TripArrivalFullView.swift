@@ -14,6 +14,8 @@ struct TripArrivalFullView: View {
     var trip: TripPlan
     @State var starting = false
     @State var startFailed = false
+    @State private var anchor = TripStartAnchor()
+    @ObservedObject private var unfolding = TripUnfolding.shared
     /// Whether it is close enough to start. A trip for tomorrow can't be followed yet.
     var startsSoon: Bool {
         return self.trip.connections.first!.expectedStartTime.timeIntervalSinceNow < 2 * 60 * 60 && self.trip.connections.last!.expectedEndTime > .now
@@ -30,72 +32,47 @@ struct TripArrivalFullView: View {
     var body: some View {
         NavigationView {
             ScrollView{
-                HStack {
-                    Text("Trip Details").font(.largeTitle).bold().accessibilityAddTraits(.isHeader)
-                    Spacer()
-                    if (self.startsSoon) {
-                        Button("start trip") {
-                            self.starting = true
-                            Task {
-                                if (await ActiveTrip.shared.start(self.trip)) {
-                                    self.appState.arrivalToDisplay = nil
-                                } else {
-                                    self.startFailed = true
-                                }
-                                self.starting = false
-                            }
-                        }.buttonStyle(TripButtonStyle(isProminent: true)).disabled(self.starting).alert("This trip isn't in the schedule anymore", isPresented: self.$startFailed) {
-                            Button("OK", role: .cancel) {}
+                Text("Trip Details").font(.largeTitle).bold().accessibilityAddTraits(.isHeader).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal).padding(.bottom, 8)
+                VStack {
+                    Text("\(Image(systemName: "clock")) \(self.beforeTrip)").font(.subheadline).multilineTextAlignment(.center)
+                    
+                    ForEach(self.trip.steps) {step in
+                        switch step {
+                        case .ride(let ride):
+                            PlanRideStep(ride: ride, startDelay: self.trip.connections.first(where: { $0.startStopTimeId == ride.startStopTime })?.startDelay ?? 0, endDelay: self.trip.connections.first(where: { $0.endStopTimeId == ride.endStopTime })?.endDelay ?? 0).environmentObject(appState)
+                        case .tranfer(let transfer):
+                            let station = ArrivalDataManager.shared.stations.byStopID(transfer.station)?.shortName ?? ""
+                            Text(transfer.isConnector ? "change trains at \(station)" : "wait for \(Int(transfer.duration / 60)) min at \(station)").font(.subheadline).multilineTextAlignment(.center)
                         }
                     }
+                    Text("\(Image(systemName: "flag.checkered")) arrive at \(ArrivalDataManager.shared.stations.byStopID(trip.connections.last!.endStation)?.shortName ?? "")").font(.subheadline).multilineTextAlignment(.center)
                 }.padding(.horizontal)
-                LazyVStack(pinnedViews: [.sectionHeaders]) {
-                    Section(header:
-                        VStack {
-                        HStack {
-                            VStack(alignment: .leading) {
-                                Text("Departs").font(.caption)
-                                TimeDisplayText(self.trip.connections.first!.expectedStartTime, mode: .etd)
-                            }
-                            Spacer()
-                            VStack(alignment: .center) {
-                                Text("travel").font(.caption)
-                                HStack(alignment: .firstTextBaseline, spacing: 0) {
-                                    Text(String(Int(self.trip.time / 60))).font(.headline)
-                                    Text("min").font(.caption)
-                                }
-                               // TimeDisplayText(self.trip.connections.first!.startTime, mode: .etd)
-                            }
-                            Spacer()
-                            VStack(alignment: .leading) {
-                                Text("Arrives").font(.caption)
-                                TimeDisplayText(self.trip.connections.last!.expectedEndTime, mode: .etd)
-                            }
-                        }.padding()
-                        Divider()
-                    }.background(Color("TripDetailsBar"))) {
-                        VStack {
-                            Text("\(Image(systemName: "clock")) \(self.beforeTrip)").font(.subheadline).multilineTextAlignment(.center)
-                            
-                            ForEach(self.trip.steps) {step in
-                                switch step {
-                                case .ride(let ride):
-                                    PlanRideStep(ride: ride, startDelay: self.trip.connections.first(where: { $0.startStopTimeId == ride.startStopTime })?.startDelay ?? 0, endDelay: self.trip.connections.first(where: { $0.endStopTimeId == ride.endStopTime })?.endDelay ?? 0).environmentObject(appState)
-                                case .tranfer(let transfer):
-                                    let station = ArrivalDataManager.shared.stations.byStopID(transfer.station)?.shortName ?? ""
-                                    Text(transfer.isConnector ? "change trains at \(station)" : "wait for \(Int(transfer.duration / 60)) min at \(station)").font(.subheadline).multilineTextAlignment(.center)
-                                }
-                            }
-                            Text("\(Image(systemName: "flag.checkered")) arrive at \(ArrivalDataManager.shared.stations.byStopID(trip.connections.last!.endStation)?.shortName ?? "")").font(.subheadline).multilineTextAlignment(.center)
-                        }.padding(.horizontal)
-                    }
-                   
-                }
+            }.safeAreaInset(edge: .bottom, spacing: 0) {
+                self.startCard
             }.navigationBarTitleDisplayMode(.inline).navigationBarItems(trailing: Button(action: {
                 self.appState.arrivalToDisplay = nil
             }){
                 Text("Close")
             })
+        }
+    }
+    private var startCard: some View {
+        TripStartCard(trip: self.trip, canStart: self.startsSoon, start: self.start).disabled(self.starting).background(TripStartAnchor.Marker(anchor: self.anchor)).modifier(Glass(shape: ArrivalShape.floating)).opacity(self.unfolding.isRunning ? 0 : 1).padding(.horizontal).padding(.bottom, TripSurface.bottom).alert("This trip isn't in the schedule anymore", isPresented: self.$startFailed) {
+            Button("OK", role: .cancel) {}
+        }
+    }
+    private func start() {
+        self.starting = true
+        Task {
+            if (await ActiveTrip.shared.start(self.trip, from: self.anchor)) {
+                // Otherwise that closes this once the trip covers it
+                if (!self.unfolding.isRunning) {
+                    self.appState.arrivalToDisplay = nil
+                }
+            } else {
+                self.startFailed = true
+            }
+            self.starting = false
         }
     }
 }

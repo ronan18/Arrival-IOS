@@ -4,6 +4,7 @@
 //
 
 import ArrivalCore
+import ArrivalGTFS
 import ArrivalLive
 import SwiftUI
 
@@ -102,17 +103,13 @@ struct TripScreen: View {
     }
 }
 
-/// Blurs the steps and fades them out as they scroll up behind the clock and the Dynamic Island.
+/// Fades the steps out as they scroll up behind the clock and the Dynamic Island.
 private struct TripTopFade: View {
     var body: some View {
-        // Has no height of its own, so that it only fills the space above the safe area
+        // Has no height of its own, so that it only fills the space above the safe area. Only uses the background's color,
+        // because a material would lighten the background where there is no step under it
         Color.clear.frame(height: 0).background {
-            ZStack {
-                Rectangle().fill(.ultraThinMaterial).mask {
-                    LinearGradient(stops: [.init(color: .black, location: 0.6), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom)
-                }
-                LinearGradient(stops: [.init(color: TripScreen.background, location: 0.2), .init(color: TripScreen.background.opacity(0), location: 1)], startPoint: .top, endPoint: .bottom)
-            }.ignoresSafeArea(edges: .top)
+            LinearGradient(stops: [.init(color: TripScreen.background, location: 0.4), .init(color: TripScreen.background.opacity(0.85), location: 0.65), .init(color: TripScreen.background.opacity(0), location: 1)], startPoint: .top, endPoint: .bottom).ignoresSafeArea(edges: .top)
         }.allowsHitTesting(false).accessibilityHidden(true)
     }
 }
@@ -155,6 +152,14 @@ struct TripSurface: View, Animatable {
     let status: LiveTripStatus
     /// 0 when it is all of the screen, and 1 when it is the card.
     var collapsed: CGFloat
+    /// The card to start a trip with, somewhere on screen.
+    struct Origin {
+        let trip: TripPlan
+        /// In the window.
+        let frame: CGRect
+    }
+    /// What it is when it is collapsed, instead of the card at the bottom.
+    var origin: Origin? = nil
     @State private var cardHeight: CGFloat = 0
     
     var animatableData: CGFloat {
@@ -171,7 +176,7 @@ struct TripSurface: View, Animatable {
             let amount = self.progress(from: 0, to: 1)
             let insets = space.safeAreaInsets
             let full = CGRect(x: -insets.leading, y: -insets.top, width: space.size.width + insets.leading + insets.trailing, height: space.size.height + insets.top + insets.bottom)
-            let card = CGRect(x: 16, y: space.size.height - Self.bottom - self.cardHeight, width: max(0, space.size.width - 32), height: self.cardHeight)
+            let card = self.origin?.frame.offsetBy(dx: -insets.leading, dy: -insets.top) ?? CGRect(x: 16, y: space.size.height - Self.bottom - self.cardHeight, width: max(0, space.size.width - 32), height: self.cardHeight)
             let frame = Self.between(full, card, amount)
             // Starts out as round as the screen, which has square corners if there is a home button
             let shape = RoundedRectangle(cornerRadius: amount == 0 || insets.bottom == 0 ? 24 * amount : 50 - 26 * amount, style: .continuous)
@@ -181,7 +186,7 @@ struct TripSurface: View, Animatable {
                     self.cardHeight = height
                 }.hidden()
                 if (amount > 0) {
-                    ActiveTripCard(plan: self.plan, status: self.status).frame(width: card.width).opacity(self.progress(from: 0.6, to: 0.95)).frame(width: frame.width, height: frame.height, alignment: .bottom).clipShape(shape).modifier(Glass(shape: shape, isInteractive: true)).offset(x: frame.minX, y: frame.minY).allowsHitTesting(amount > 0.5).transition(.identity)
+                    self.card.frame(width: card.width).opacity(self.progress(from: 0.6, to: 0.95)).frame(width: frame.width, height: frame.height, alignment: .bottom).clipShape(shape).modifier(Glass(shape: shape, isInteractive: true)).offset(x: frame.minX, y: frame.minY).allowsHitTesting(amount > 0.5).transition(.identity)
                 }
                 if (amount < 1) {
                     let scale = full.width > 0 ? frame.width / full.width : 1
@@ -191,6 +196,14 @@ struct TripSurface: View, Animatable {
                     }.clipShape(Cutout(frame: frame, shape: shape)).opacity(1 - self.progress(from: 0.35, to: 0.85)).allowsHitTesting(amount < 0.5).transition(.identity)
                 }
             }
+        }
+    }
+    @ViewBuilder
+    private var card: some View {
+        if let origin = self.origin {
+            TripStartCard(trip: origin.trip, canStart: true)
+        } else {
+            ActiveTripCard(plan: self.plan, status: self.status)
         }
     }
     private static func between(_ a: CGRect, _ b: CGRect, _ amount: CGFloat) -> CGRect {
@@ -289,7 +302,7 @@ private struct TripBar: View {
             }.monospacedDigit().lineLimit(1).fixedSize().accessibilityElement(children: .combine)
         }
     }
-    /// Each train, and the time in between them.
+    /// Each train, and the waits before them.
     private var parts: [TripProgressBar.Part] {
         var parts: [TripProgressBar.Part] = []
         for index in self.plan.legs.indices {
@@ -297,12 +310,9 @@ private struct TripBar: View {
             guard let first = visits.first, let last = visits.last else {
                 continue
             }
-            if let before = parts.last?.ends, before < Double(first.departs) {
-                parts.append(.init(color: nil, starts: before, ends: Double(first.departs)))
-            }
             parts.append(.init(color: Color(bartColor: self.plan.legs[index].color), starts: Double(first.departs), ends: Double(last.arrives)))
         }
-        return parts
+        return TripProgressBar.Part.filling(parts, since: self.trip.began.map(Double.init))
     }
     @ViewBuilder
     private var endButton: some View {
@@ -328,7 +338,7 @@ private struct TripBar: View {
 }
 
 /// The whole trip by time: each train in its line's color, gray while waiting for the next one, and a dot for now.
-private struct TripProgressBar: View {
+struct TripProgressBar: View {
     struct Part {
         /// Nothing while waiting.
         let color: Color?
@@ -337,9 +347,22 @@ private struct TripProgressBar: View {
         var length: Double {
             return max(0, self.ends - self.starts)
         }
+        /// Trains with the time in between them.
+        /// - Parameter start: when the wait for the first train starts, to have that too.
+        static func filling(_ trains: [Part], since start: Double? = nil) -> [Part] {
+            var parts: [Part] = []
+            for train in trains {
+                if let before = parts.last?.ends ?? start, before < train.starts {
+                    parts.append(.init(color: nil, starts: before, ends: train.starts))
+                }
+                parts.append(train)
+            }
+            return parts
+        }
     }
     let parts: [Part]
-    let now: Double
+    /// Leaves out the dot if there is none.
+    var now: Double? = nil
     private let height: CGFloat = 8
     private let dot: CGFloat = 16
     private let spacing: CGFloat = 2
@@ -353,9 +376,11 @@ private struct TripProgressBar: View {
                         Rectangle().fill(self.parts[index].color ?? Color(white: 0.7)).frame(width: widths[index])
                     }
                 }.frame(height: self.height).clipShape(Capsule()).padding(1.5).background(.white, in: Capsule()).padding(-1.5)
-                Circle().fill(.white).overlay {
-                    Circle().strokeBorder(Color("ArrivalBlue"), lineWidth: 3)
-                }.frame(width: self.dot, height: self.dot).shadow(color: .black.opacity(0.3), radius: 2, y: 1).offset(x: min(max(self.position(widths) - self.dot / 2, 0), max(0, space.size.width - self.dot)))
+                if let now = self.now {
+                    Circle().fill(.white).overlay {
+                        Circle().strokeBorder(Color("ArrivalBlue"), lineWidth: 3)
+                    }.frame(width: self.dot, height: self.dot).shadow(color: .black.opacity(0.3), radius: 2, y: 1).offset(x: min(max(self.position(now, in: widths) - self.dot / 2, 0), max(0, space.size.width - self.dot)))
+                }
             }.frame(maxHeight: .infinity)
         }.frame(height: self.dot).animation(.default, value: self.now).accessibilityElement(children: .ignore).accessibilityLabel("Trip progress").accessibilityValue("\(Int(self.progress * 100))%")
     }
@@ -365,21 +390,21 @@ private struct TripProgressBar: View {
         let space = max(0, width - CGFloat(self.parts.count - 1) * self.spacing - CGFloat(self.parts.count) * smallest)
         return self.parts.map({ smallest + (total > 0 ? space * $0.length / total : 0) })
     }
-    private func position(_ widths: [CGFloat]) -> CGFloat {
+    private func position(_ now: Double, in widths: [CGFloat]) -> CGFloat {
         var x: CGFloat = 0
         for (part, width) in zip(self.parts, widths) {
-            if (self.now < part.ends) {
-                return x + (part.length > 0 ? width * max(0, self.now - part.starts) / part.length : 0)
+            if (now < part.ends) {
+                return x + (part.length > 0 ? width * max(0, now - part.starts) / part.length : 0)
             }
             x += width + self.spacing
         }
         return max(0, x - self.spacing)
     }
     private var progress: Double {
-        guard let first = self.parts.first?.starts, let last = self.parts.last?.ends, last > first else {
+        guard let now = self.now, let first = self.parts.first?.starts, let last = self.parts.last?.ends, last > first else {
             return 0
         }
-        return min(max((self.now - first) / (last - first), 0), 1)
+        return min(max((now - first) / (last - first), 0), 1)
     }
 }
 
@@ -712,8 +737,7 @@ private struct TripCurrentStep: View {
     }
     private func detail(at now: Int) -> String {
         guard !self.isRiding else {
-            let minutes = (self.status.target - now) / 60
-            return minutes < 1 ? "arriving now" : "arrives in \(minutes) min"
+            return TripWords.until(self.status.target, at: now)
         }
         var parts: [String] = []
         if let place = self.status.connection?.place ?? self.status.platform.map({ "platform \($0)" }) {
@@ -852,6 +876,11 @@ private enum TripWords {
     static func isPredicted(_ visits: [LiveTripPlan.Visit]) -> Bool {
         return visits.contains(where: { $0.isLive && !$0.hasLeft })
     }
+    /// Goes after "Get off at Daly City", such as "in 2 min".
+    static func until(_ time: Int, at now: Int) -> String {
+        let minutes = (time - now) / 60
+        return minutes < 1 ? "now" : "in \(minutes) min"
+    }
     /// For example "12 min, 3 stops"
     static func ride(_ visits: [LiveTripPlan.Visit]) -> String {
         let minutes = max(0, visits.last!.arrives - visits[0].departs) / 60
@@ -925,7 +954,7 @@ private struct TripTrainChooser: View {
     var body: some View {
         NavigationView {
             List {
-                Section(footer: Text("Pick the train you're on or want to take. Arrival works out the rest of the way to \(self.destination.name).").foregroundColor(.gray)) {
+                Section(footer: Text("Pick the train you caught or want to take.").foregroundColor(.gray)) {
                     if let choices = self.choices {
                         if (choices.isEmpty) {
                             Text("No trains to \(self.destination.name) right now")
@@ -1026,12 +1055,23 @@ struct ActiveTripCard: View {
                 Image(systemName: self.symbol(status)).font(.headline).foregroundColor(isLit ? lineColor : status.problem == nil ? onLine : .black).frame(width: 40, height: 40).background(isLit ? onLine : status.problem == nil ? lineColor : .yellow, in: Circle()).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(self.title(status, plan: plan)).font(.headline)
-                    Text(self.detail(status, plan: plan)).font(.subheadline).opacity(0.7)
+                    // Counts down even when nothing else changes
+                    TimelineView(.periodic(from: .now, by: 5)) {context in
+                        Text(self.detail(status, plan: plan, at: Int(context.date.timeIntervalSince1970))).font(.subheadline).opacity(0.7)
+                    }
                 }.lineLimit(1).minimumScaleFactor(0.8)
                 Spacer(minLength: 0)
-                if (status.phase != .arrived) {
+                if (status.phase == .riding) {
+                    // Like on the trip's screen
+                    HStack(alignment: .lastTextBaseline, spacing: 3) {
+                        Text(isLit ? "next" : "\(status.stopsLeft)").font(.title.weight(.heavy)).monospacedDigit()
+                        if (!isLit) {
+                            Text("stops").font(.subheadline.bold())
+                        }
+                    }.lineLimit(1).fixedSize().accessibilityElement(children: .ignore).accessibilityLabel(isLit ? "next stop" : "\(status.stopsLeft) stops left")
+                } else if (status.phase != .arrived) {
                     VStack(alignment: .trailing, spacing: 1) {
-                        Text(status.phase == .riding ? "arrives" : "leaves").font(.caption).opacity(0.7)
+                        Text("leaves").font(.caption).opacity(0.7)
                         // Counts down even when nothing else changes
                         TimelineView(.periodic(from: .now, by: 5)) {_ in
                             TimeDisplayText(Date(timeIntervalSince1970: TimeInterval(status.target)), mode: .timeTill, font: .title3.bold())
@@ -1067,12 +1107,12 @@ struct ActiveTripCard: View {
         case .waiting, .changing:
             return "\(plan.legs[status.leg].destination) train"
         case .riding:
-            return status.stopsLeft <= 1 ? "Get off at the next stop" : "Get off at \(plan.legs[status.leg].to.name)"
+            return "Get off at \(plan.legs[status.leg].to.name)"
         case .arrived:
             return "You're at \(plan.to.name)"
         }
     }
-    private func detail(_ status: LiveTripStatus, plan: LiveTripPlan) -> String {
+    private func detail(_ status: LiveTripStatus, plan: LiveTripPlan, at now: Int) -> String {
         if let problem = status.problem {
             return problem.explanation
         }
@@ -1080,7 +1120,7 @@ struct ActiveTripCard: View {
         case .waiting, .changing:
             return "Trip to \(plan.to.name)"
         case .riding:
-            return status.stopsLeft <= 1 ? plan.legs[status.leg].to.name : "\(status.stopsLeft) stops left"
+            return TripWords.until(status.target, at: now)
         case .arrived:
             return "Your trip is over"
         }
