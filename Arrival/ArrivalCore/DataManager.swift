@@ -414,6 +414,8 @@ public class ArrivalDataManager {
            
         }
          print("realtime updates for", rtStopTimes.count, "stops")
+         // Planned around too, since getting to another platform can take longer
+         updates.platforms = platforms
          self.realtime = updates
          self.scheduleLock.withLock {
              self.currentPlatforms = platforms

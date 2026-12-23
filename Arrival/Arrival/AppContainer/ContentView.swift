@@ -14,8 +14,8 @@ struct ContentView: View {
     var body: some View {
         ZStack {
             HomeScreen().environmentObject(appState).accessibilityHidden(self.trip.isShowing)
-            if (self.trip.isShowing) {
-                TripScreen().environmentObject(appState).transition(.move(edge: .bottom)).zIndex(1)
+            if let plan = self.trip.plan, let status = self.trip.status {
+                TripSurface(plan: plan, status: status, collapsed: self.trip.isShowing ? 0 : 1).environmentObject(appState).transition(.move(edge: .bottom)).zIndex(1)
             }
         }.overlay(alignment: .top) {
             TripMessage()

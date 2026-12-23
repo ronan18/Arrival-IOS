@@ -34,28 +34,28 @@ struct TripScreen: View {
                                 }.padding([.horizontal, .top]).onGeometryChange(for: CGFloat.self, of: { $0.size.height }) {height in
                                     self.doneHeight = height
                                 }
-                                // Lies over the end of what is done
-                                Color.clear.frame(height: Self.peek).id(Self.now).padding(.top, -Self.peek).allowsHitTesting(false)
                             }
+                            // Lies over the end of what is done
+                            Color.clear.frame(height: current > 0 ? Self.peek : 0).id(Self.now).padding(.top, current > 0 ? -Self.peek : 0).allowsHitTesting(false)
                             // High enough that what is done can always be scrolled out of view
                             self.steps(plan, status, from: current).padding().frame(minHeight: max(0, space.size.height - (current > 0 ? Self.peek : 0)), alignment: .top)
                         }
                     }.modifier(TripSnapping(rest: current > 0 ? max(0, self.doneHeight - Self.peek) : 0)).onAppear {
                         scroll.scrollTo(Self.now, anchor: .top)
                     }.onChange(of: current) {_ in
-                        // Once the finished step has moved up
                         Task {
+                            // Can't scroll past the finished step until it is there
+                            try? await Task.sleep(nanoseconds: 500_000_000)
                             withAnimation {
                                 scroll.scrollTo(Self.now, anchor: .top)
                             }
                         }
                     }
                 }
-            }.safeAreaInset(edge: .top, spacing: 0) {
-                // Keeps the steps from scrolling behind the clock
-                Color.clear.frame(height: 0).background(Self.background)
+            }.overlay(alignment: .top) {
+                TripTopFade()
             }.safeAreaInset(edge: .bottom, spacing: 0) {
-                TripBar(plan: plan, status: status).padding(.horizontal).padding(.bottom, 10)
+                TripBar(plan: plan, status: status).padding(.horizontal).padding(.bottom, TripSurface.bottom)
             }.background(Self.background).foregroundColor(Color("TextColor")).sheet(isPresented: self.$isChoosing) {
                 TripTrainChooser(leg: plan.legs[status.leg], destination: plan.to)
             }
@@ -99,6 +99,21 @@ struct TripScreen: View {
     }
 }
 
+/// Blurs the steps and fades them out as they scroll up behind the clock and the Dynamic Island.
+private struct TripTopFade: View {
+    var body: some View {
+        // Has no height of its own, so that it only fills the space above the safe area
+        Color.clear.frame(height: 0).background {
+            ZStack {
+                Rectangle().fill(.ultraThinMaterial).mask {
+                    LinearGradient(stops: [.init(color: .black, location: 0.6), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom)
+                }
+                LinearGradient(stops: [.init(color: TripScreen.background, location: 0.2), .init(color: TripScreen.background.opacity(0), location: 1)], startPoint: .top, endPoint: .bottom)
+            }.ignoresSafeArea(edges: .top)
+        }.allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
 /// Lets the scrolling come to rest at the step to do now or at the very top when it would end up close to there. It goes
 /// anywhere else freely.
 private struct TripSnapping: ViewModifier {
@@ -128,7 +143,70 @@ private struct TripSnapping: ViewModifier {
     }
 }
 
-/// Where the trip goes, when it gets there and how far along it is. Floats at the bottom, where the trip is on the home screen too.
+/// The trip over the home screen: all of the screen, or a card that floats at the bottom. The whole screen collapses into the
+/// card, and turns to glass on the way.
+struct TripSurface: View, Animatable {
+    /// How far the card is from the bottom.
+    static let bottom: CGFloat = 10
+    let plan: LiveTripPlan
+    let status: LiveTripStatus
+    /// 0 when it is all of the screen, and 1 when it is the card.
+    var collapsed: CGFloat
+    @State private var cardHeight: CGFloat = 0
+    
+    var animatableData: CGFloat {
+        get { self.collapsed }
+        set { self.collapsed = newValue }
+    }
+    /// How far along something is that only happens during a part of the animation.
+    private func progress(from start: CGFloat, to end: CGFloat) -> CGFloat {
+        return min(max((self.collapsed - start) / (end - start), 0), 1)
+    }
+    
+    var body: some View {
+        GeometryReader {space in
+            let amount = self.progress(from: 0, to: 1)
+            let insets = space.safeAreaInsets
+            let full = CGRect(x: -insets.leading, y: -insets.top, width: space.size.width + insets.leading + insets.trailing, height: space.size.height + insets.top + insets.bottom)
+            let card = CGRect(x: 16, y: space.size.height - Self.bottom - self.cardHeight, width: max(0, space.size.width - 32), height: self.cardHeight)
+            let frame = Self.between(full, card, amount)
+            // Starts out as round as the screen, which has square corners if there is a home button
+            let shape = RoundedRectangle(cornerRadius: amount == 0 || insets.bottom == 0 ? 24 * amount : 50 - 26 * amount, style: .continuous)
+            ZStack(alignment: .topLeading) {
+                // Only to know where to collapse to
+                ActiveTripCard(plan: self.plan, status: self.status).frame(width: card.width).onGeometryChange(for: CGFloat.self, of: { $0.size.height }) {height in
+                    self.cardHeight = height
+                }.hidden()
+                if (amount > 0) {
+                    ActiveTripCard(plan: self.plan, status: self.status).frame(width: card.width).opacity(self.progress(from: 0.6, to: 0.95)).frame(width: frame.width, height: frame.height, alignment: .bottom).clipShape(shape).modifier(Glass(shape: shape, isInteractive: true)).offset(x: frame.minX, y: frame.minY).allowsHitTesting(amount > 0.5).transition(.identity)
+                }
+                if (amount < 1) {
+                    let scale = full.width > 0 ? frame.width / full.width : 1
+                    TripScreen().frame(width: space.size.width, height: space.size.height).scaleEffect(scale, anchor: .topLeading).offset(x: frame.minX - full.minX * scale, y: frame.minY - full.minY * scale).background {
+                        // The screen only fills the space above the safe area while it is in place
+                        Cutout(frame: frame, shape: shape).fill(TripScreen.background)
+                    }.clipShape(Cutout(frame: frame, shape: shape)).opacity(1 - self.progress(from: 0.35, to: 0.85)).allowsHitTesting(amount < 0.5).transition(.identity)
+                }
+            }
+        }
+    }
+    private static func between(_ a: CGRect, _ b: CGRect, _ amount: CGFloat) -> CGRect {
+        func mix(_ a: CGFloat, _ b: CGFloat) -> CGFloat {
+            return a + (b - a) * amount
+        }
+        return CGRect(x: mix(a.minX, b.minX), y: mix(a.minY, b.minY), width: mix(a.width, b.width), height: mix(a.height, b.height))
+    }
+    /// A shape somewhere else than where the view it cuts is. That can be outside of the safe area.
+    private struct Cutout: SwiftUI.Shape {
+        let frame: CGRect
+        let shape: RoundedRectangle
+        func path(in rect: CGRect) -> Path {
+            return self.shape.path(in: self.frame)
+        }
+    }
+}
+
+/// Where the trip goes, when it gets there and how far along it is.
 private struct TripBar: View {
     let plan: LiveTripPlan
     let status: LiveTripStatus
@@ -325,7 +403,10 @@ private struct TripChangeText: View {
             if (self.connection.isTight) {
                 (Text(Image(systemName: "exclamationmark.triangle.fill")).foregroundColor(.orange) + Text(" \(self.text)")).font(.subheadline.bold())
                 if let backup = self.backup, backup.trip == self.leg.trip {
-                    Text(backup.text).font(.subheadline).foregroundColor(.secondary)
+                    // Counts down even when nothing else changes
+                    TimelineView(.periodic(from: .now, by: 5)) {context in
+                        Text(backup.text(at: context.date)).font(.subheadline).foregroundColor(.secondary)
+                    }
                 }
             } else {
                 Text(self.text).font(.subheadline)
@@ -335,12 +416,11 @@ private struct TripChangeText: View {
 }
 
 extension ActiveTrip.Backup {
-    /// For example "next one at 8:37am, arrives 9:02am"
-    var text: String {
-        func short(_ date: Date) -> String {
-            return date.bayTime.lowercased().filter({ !$0.isWhitespace })
-        }
-        return "next one at \(short(self.departs)), arrives \(short(self.arrives))"
+    /// For example "next one in 15 minutes, arrives 9:02am"
+    func text(at now: Date) -> String {
+        let minutes = Int(self.departs.timeIntervalSince(now)) / 60
+        let wait = minutes < 1 ? "now" : "in \(minutes) \(minutes == 1 ? "minute" : "minutes")"
+        return "next one \(wait), arrives \(self.arrives.bayTime.lowercased().filter({ !$0.isWhitespace }))"
     }
 }
 
@@ -546,7 +626,7 @@ private struct TripCurrentStep: View {
                             }
                         }
                         if let backup = self.trip.backup, !self.isRiding, backup.trip == self.leg.trip {
-                            Text(backup.text).font(.subheadline).foregroundColor(.secondary)
+                            Text(backup.text(at: context.date)).font(.subheadline).foregroundColor(.secondary)
                         }
                     }
                     self.question(at: now)
@@ -912,38 +992,37 @@ struct TripMessage: View {
     }
 }
 
-/// The trip while the home screen is on screen. Floats at the bottom, and opens the trip again.
+/// The trip while the home screen is on screen. Opens the trip again.
 struct ActiveTripCard: View {
-    @ObservedObject var trip = ActiveTrip.shared
+    let plan: LiveTripPlan
+    let status: LiveTripStatus
     var body: some View {
-        if let plan = self.trip.plan, let status = self.trip.status, self.trip.isMinimized {
-            let isLit = status.phase == .riding && status.stopsLeft <= 1
-            let lineColor = Color(bartColor: status.color), onLine: Color = Self.isLight(status.color) ? .black : .white
-            Button(action: {
-                withAnimation {
-                    self.trip.isShowing = true
+        let isLit = self.status.phase == .riding && self.status.stopsLeft <= 1
+        let lineColor = Color(bartColor: status.color), onLine: Color = Self.isLight(status.color) ? .black : .white
+        Button(action: {
+            withAnimation {
+                ActiveTrip.shared.isShowing = true
+            }
+        }) {
+            HStack(spacing: 12) {
+                Image(systemName: self.symbol(status)).font(.headline).foregroundColor(isLit ? lineColor : status.problem == nil ? onLine : .black).frame(width: 40, height: 40).background(isLit ? onLine : status.problem == nil ? lineColor : .yellow, in: Circle()).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(self.title(status, plan: plan)).font(.headline)
+                    Text(self.detail(status, plan: plan)).font(.subheadline).opacity(0.7)
+                }.lineLimit(1).minimumScaleFactor(0.8)
+                Spacer(minLength: 0)
+                if (status.phase != .arrived) {
+                    VStack(alignment: .trailing, spacing: 1) {
+                        Text(status.phase == .riding ? "arrives" : "leaves").font(.caption).opacity(0.7)
+                        // Counts down even when nothing else changes
+                        TimelineView(.periodic(from: .now, by: 5)) {_ in
+                            TimeDisplayText(Date(timeIntervalSince1970: TimeInterval(status.target)), mode: .timeTill, font: .title3.bold())
+                        }
+                    }.fixedSize()
                 }
-            }) {
-                HStack(spacing: 12) {
-                    Image(systemName: self.symbol(status)).font(.headline).foregroundColor(isLit ? lineColor : status.problem == nil ? onLine : .black).frame(width: 40, height: 40).background(isLit ? onLine : status.problem == nil ? lineColor : .yellow, in: Circle()).accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(self.title(status, plan: plan)).font(.headline)
-                        Text(self.detail(status, plan: plan)).font(.subheadline).opacity(0.7)
-                    }.lineLimit(1).minimumScaleFactor(0.8)
-                    Spacer(minLength: 0)
-                    if (status.phase != .arrived) {
-                        VStack(alignment: .trailing, spacing: 1) {
-                            Text(status.phase == .riding ? "arrives" : "leaves").font(.caption).opacity(0.7)
-                            // Counts down even when nothing else changes
-                            TimelineView(.periodic(from: .now, by: 5)) {_ in
-                                TimeDisplayText(Date(timeIntervalSince1970: TimeInterval(status.target)), mode: .timeTill, font: .title3.bold())
-                            }
-                        }.fixedSize()
-                    }
-                    Image(systemName: "chevron.up").font(.subheadline.bold()).opacity(0.5).accessibilityHidden(true)
-                }.foregroundColor(isLit ? onLine : Color("TextColor")).padding(.horizontal, 14).padding(.vertical, 12).contentShape(ArrivalShape.floating).background(isLit ? lineColor : .clear, in: ArrivalShape.floating).modifier(Glass(shape: ArrivalShape.floating, isInteractive: true))
-            }.buttonStyle(.plain).padding(.horizontal).accessibilityElement(children: .combine).accessibilityHint("Shows your trip").transition(.move(edge: .bottom).combined(with: .opacity))
-        }
+                Image(systemName: "chevron.up").font(.subheadline.bold()).opacity(0.5).accessibilityHidden(true)
+            }.foregroundColor(isLit ? onLine : Color("TextColor")).padding(.horizontal, 14).padding(.vertical, 12).contentShape(ArrivalShape.floating).background(isLit ? lineColor : .clear, in: ArrivalShape.floating)
+        }.buttonStyle(.plain).accessibilityElement(children: .combine).accessibilityHint("Shows your trip")
     }
     /// Whether black is easier to read on a line's color than white, such as on yellow.
     static func isLight(_ color: String?) -> Bool {

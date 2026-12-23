@@ -22,6 +22,8 @@ final class ActiveTrip: ObservableObject {
         var marks: [String]?
         /// When the trip was meant to be over as it was started. Missing in what older versions saved.
         var due: Int?
+        /// So that it's there right away when the app opens again.
+        var backup: Backup?
     }
     private static let key = "activeTrip"
     
@@ -40,7 +42,7 @@ final class ActiveTrip: ObservableObject {
     /// How many minutes sooner that is.
     private(set) var betterBy = 0
     /// The next way there, for if someone doesn't get on a train.
-    struct Backup: Equatable {
+    struct Backup: Codable, Equatable {
         /// The train that would be missed.
         let trip: String
         let departs: Date
@@ -68,7 +70,8 @@ final class ActiveTrip: ObservableObject {
     private var lastFetch = Date.distantPast
     private var lastSearch = Date.distantPast
     private var lastBetterSearch = Date.distantPast
-    private var lastBackupSearch = Date.distantPast
+    /// The last search for a backup: for which train, and when to do it again.
+    private var backupSearch: (trip: String, isOver: Date)? = nil
     private var lastLoggedSpot = Date.distantPast
     /// Someone who picked a train themselves doesn't need to hear about others.
     private var hasChosen = false
@@ -103,6 +106,7 @@ final class ActiveTrip: ObservableObject {
         self.marks = Set(saved.marks ?? [])
         self.trains = saved.trains
         self.status = status
+        self.backup = saved.backup.flatMap({ $0.departs > .now ? $0 : nil })
         self.isShowing = true
         LiveUpdates.shared.resume(plan: saved.plan)
     }
@@ -169,7 +173,7 @@ final class ActiveTrip: ObservableObject {
         self.waitingNotice = nil
         self.lastSearch = .distantPast
         self.lastBetterSearch = .distantPast
-        self.lastBackupSearch = .distantPast
+        self.backupSearch = nil
     }
     /// For the log, such as "ROCK 8:19:00 > MCAR 8:22:00 (SFO Airport 1847)".
     private static func describe(_ plan: LiveTripPlan) -> String {
@@ -214,6 +218,9 @@ final class ActiveTrip: ObservableObject {
         })
         Task {
             await self.refresh()
+        }
+        Task {
+            await self.findBackup()
         }
     }
     /// Call when the app goes away. It keeps going if it can follow the location.
@@ -264,13 +271,16 @@ final class ActiveTrip: ObservableObject {
             }
         }
         self.updateStatus()
+        // Doesn't wait for the rest, which can take a while
+        Task {
+            await self.findBackup()
+        }
         guard !ArrivalDataManager.shared.isLoadingTrains else {
             return
         }
         await self.followLocation()
         await self.fixProblem()
         await self.findBetter()
-        await self.findBackup()
         LiveUpdates.shared.setAlertedByApp(self.isAlerting)
         LiveUpdates.shared.sendTrip()
         if (!self.isOpen) {
@@ -420,15 +430,21 @@ final class ActiveTrip: ObservableObject {
             self.plan = plan
             self.status = status
             self.better = nil
-            self.backup = nil
+            // Still right if that train is, such as when all that changed is that someone got on the one before
+            if let backup = self.backup, !plan.legs.contains(where: { $0.trip == backup.trip }) {
+                self.backup = nil
+            }
             if (notice != nil || plan.legs.map(\.trip) != old.legs.map(\.trip)) {
                 self.message = notice
             }
         }
         self.waitingNotice = nil
         self.lastBetterSearch = .now
-        self.lastBackupSearch = .distantPast
+        self.backupSearch = nil
         self.save()
+        Task {
+            await self.findBackup()
+        }
         LiveUpdates.shared.changeTrip(plan)
         if let notice = notice, self.isOpen {
             TripBuzz.vibrate()
@@ -655,31 +671,46 @@ final class ActiveTrip: ObservableObject {
             }
         }
     }
-    /// Looks up what a miss would cost: for the train someone waits for, or the one they change to next.
-    private func findBackup() async {
-        guard self.isOpen, let plan = self.plan, let status = self.status, status.problem == nil else {
-            self.backup = nil
-            return
+    /// The train that a miss would matter for: the one someone waits for, or the one they change to next.
+    private var backupLeg: Int? {
+        guard self.isOpen, let plan = self.plan, let status = self.status, status.problem == nil, status.phase != .arrived else {
+            return nil
         }
         let index = status.phase == .riding ? status.leg + 1 : status.leg
-        guard plan.legs.indices.contains(index), !plan.legs[index].isConnector else {
-            self.backup = nil
+        return plan.legs.indices.contains(index) && !plan.legs[index].isConnector ? index : nil
+    }
+    /// Looks up what missing that train would cost. This can be called often, and at the same time as other things.
+    private func findBackup() async {
+        guard let plan = self.plan, let index = self.backupLeg else {
+            self.backupSearch = nil
+            if (self.backup != nil) {
+                self.backup = nil
+            }
             return
         }
         let trip = plan.legs[index].trip
-        guard self.lastBackupSearch.timeIntervalSinceNow < -30 || (self.backup != nil && self.backup?.trip != trip) else {
+        if let last = self.backupSearch, last.trip == trip, last.isOver > .now {
             return
         }
-        self.lastBackupSearch = .now
-        let found = await ArrivalDataManager.shared.backup(for: plan, leg: index, departs: Date(timeIntervalSince1970: TimeInterval(self.visits(leg: index)[0].departs)))
-        guard self.isStill(plan) else {
+        self.backupSearch = (trip, .now + 30)
+        await ArrivalDataManager.shared.loadData()
+        // Before the predictions are there it only goes by the schedule, so it looks again soon
+        let isEarly = ArrivalDataManager.shared.isLoadingTrains
+        let departs = plan.visits(leg: index, train: self.trains.indices.contains(index) ? self.trains[index] : nil, at: Self.now)[0].departs
+        let found = await ArrivalDataManager.shared.backup(for: plan, leg: index, departs: Date(timeIntervalSince1970: TimeInterval(departs)))
+        // The trip can have changed meanwhile, but this is only about the one train
+        guard let current = self.plan, let leg = self.backupLeg, current.legs[leg].trip == trip, current.legs[leg].from.station == plan.legs[index].from.station, current.to.station == plan.to.station else {
             return
+        }
+        if (found == nil || isEarly) {
+            self.backupSearch = (trip, .now + 5)
         }
         let backup = found.map({ Backup(trip: trip, departs: $0.departs, arrives: $0.arrives) })
         if (self.backup != backup) {
             withAnimation {
                 self.backup = backup
             }
+            self.save()
         }
     }
     func takeBetter() {
@@ -723,7 +754,7 @@ final class ActiveTrip: ObservableObject {
         return status.phase == .riding ? leg.to.station : leg.from.station
     }
     private func save() {
-        guard let plan = self.plan, let data = try? JSONEncoder().encode(Saved(plan: plan, trains: self.trains, marks: self.marks.sorted(), due: self.due)) else {
+        guard let plan = self.plan, let data = try? JSONEncoder().encode(Saved(plan: plan, trains: self.trains, marks: self.marks.sorted(), due: self.due, backup: self.backup)) else {
             return
         }
         UserDefaults.standard.set(data, forKey: Self.key)

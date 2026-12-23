@@ -72,8 +72,11 @@ struct HomeScreen: View {
                 if (self.appState.scheduleUpdateStyle == .floating) {
                     ScheduleUpdateBanner(update: self.appState.scheduleUpdate, style: .floating).allowsHitTesting(false)
                 }
-                ActiveTripCard()
-            }.padding(.bottom, 10)
+                if let plan = self.trip.plan, let status = self.trip.status, self.trip.isMinimized {
+                    // `TripSurface` shows it. This keeps its space free
+                    ActiveTripCard(plan: plan, status: status).padding(.horizontal).hidden()
+                }
+            }.padding(.bottom, TripSurface.bottom)
         }.onChange(of: self.scenePhase) {phase in
             if (phase == .active) {
                 self.appState.refreshLocation()
