@@ -489,6 +489,11 @@ public class AppState: ObservableObject {
     var isLoadingArrivals: Bool {
         return self.arrivals.isEmpty && (self.scheduleUpdate == .loading || self.lastServerFetch < Date(timeIntervalSince1970: 1))
     }
+    /// Whether there are no trains because the schedule on this device is over. Not while a new one is on its way, since
+    /// that has a banner.
+    var needsNewSchedule: Bool {
+        return self.arrivals.isEmpty && self.scheduleUpdate != .loading && !ScheduleUpdateBanner.isShown(self.scheduleUpdate) && self.scheduleSummary?.status.current.hasEnded() == true
+    }
     /// The arrivals to show, in the chosen direction. Trips to a destination are never filtered.
     var visibleArrivals: [Arrival] {
         guard self.toStation == nil, let direction = self.directionFilter else {

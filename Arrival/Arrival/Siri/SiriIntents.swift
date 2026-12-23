@@ -48,8 +48,15 @@ struct NextTrainsIntent: AppIntent, PredictableIntent {
             throw SiriError.sameStation
         }
         await realtime
-        let departures = await ArrivalDataManager.shared.departures(from: start, toward: toward, direction: self.direction?.direction, line: self.line?.line)
-        let answer = SpokenAnswer.departures(departures, from: start.shortName, toward: toward?.shortName, direction: self.direction?.direction, line: self.line?.line)
+        let look = { await ArrivalDataManager.shared.departures(from: start, toward: toward, direction: self.direction?.direction, line: self.line?.line) }
+        var departures = await look()
+        var problem: ScheduleProblem?
+        if (departures.isEmpty) {
+            problem = await ArrivalDataManager.shared.scheduleProblem(at: .now)
+            // There can be a new schedule by now
+            departures = await look()
+        }
+        let answer = problem.map(SpokenAnswer.problem) ?? SpokenAnswer.departures(departures, from: start.shortName, toward: toward?.shortName, direction: self.direction?.direction, line: self.line?.line)
         return .result(value: departures.prefix(10).map(TrainEntity.init), dialog: "\(answer)", view: SiriTrainsView(station: start.shortName, departures: Array(departures.prefix(4))))
     }
 }
@@ -102,8 +109,13 @@ struct PlanTripIntent: AppIntent, PredictableIntent {
             time = TripTime(type: .now)
         }
         await realtime
-        let journeys = await ArrivalDataManager.shared.journeys(from: start, to: end, time: time)
-        let answer = SpokenAnswer.journey(journeys.first, from: start.shortName, to: end.shortName)
+        var journeys = await ArrivalDataManager.shared.journeys(from: start, to: end, time: time)
+        var problem: ScheduleProblem?
+        if (journeys.isEmpty) {
+            problem = await ArrivalDataManager.shared.scheduleProblem(at: time.time)
+            journeys = await ArrivalDataManager.shared.journeys(from: start, to: end, time: time)
+        }
+        let answer = problem.map(SpokenAnswer.problem) ?? SpokenAnswer.journey(journeys.first, from: start.shortName, to: end.shortName)
         return .result(value: journeys.map(TripEntity.init), dialog: "\(answer)", view: SiriTripView(journeys: Array(journeys.prefix(3))))
     }
 }

@@ -99,7 +99,15 @@ struct StartTripIntent: AppIntent {
             try await self.requestConfirmation(dialog: "You're already on a trip to \(current.to.name). End it and start this one?")
         }
         await realtime
-        for case .tripPlan(let trip) in await ArrivalDataManager.shared.tripPlans(from: start, to: end, time: TripTime(type: .now)).map(\.type) where trip.connections.first!.expectedStartTime > .now {
+        var plans = await ArrivalDataManager.shared.tripPlans(from: start, to: end, time: TripTime(type: .now))
+        if (plans.isEmpty) {
+            if let problem = await ArrivalDataManager.shared.scheduleProblem(at: .now) {
+                throw SiriError.schedule(problem)
+            }
+            // There can be a new schedule by now
+            plans = await ArrivalDataManager.shared.tripPlans(from: start, to: end, time: TripTime(type: .now))
+        }
+        for case .tripPlan(let trip) in plans.map(\.type) where trip.connections.first!.expectedStartTime > .now {
             guard await ActiveTrip.shared.start(trip), let plan = ActiveTrip.shared.plan, let status = ActiveTrip.shared.status else {
                 throw SiriError.notStarted
             }

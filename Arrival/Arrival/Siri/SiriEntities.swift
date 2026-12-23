@@ -223,6 +223,7 @@ enum SiriError: Error, CustomLocalizedStringResourceConvertible {
     case noTrip
     case noWay
     case notStarted
+    case schedule(ScheduleProblem)
     var localizedStringResource: LocalizedStringResource {
         switch self {
         case .noStation:
@@ -239,6 +240,8 @@ enum SiriError: Error, CustomLocalizedStringResourceConvertible {
             return "I couldn't find a trip there right now."
         case .notStarted:
             return "That trip couldn't be started."
+        case .schedule(let problem):
+            return "\(SpokenAnswer.problem(problem))"
         }
     }
 }

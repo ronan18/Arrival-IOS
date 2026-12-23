@@ -24,7 +24,7 @@ struct ScheduleSettings: View {
         case .updated:
             return "Schedule updated"
         case .failed:
-            return "Couldn't reach BART. The saved schedule is still in use."
+            return self.appState.scheduleSummary?.status.current.hasEnded() == true ? "Couldn't reach BART." : "Couldn't reach BART. The saved schedule is still in use."
         case .idle:
             guard let checked = self.appState.scheduleSummary?.status.lastChecked else {
                 return "Not checked yet"

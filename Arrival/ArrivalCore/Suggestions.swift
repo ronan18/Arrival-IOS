@@ -283,6 +283,31 @@ public enum StationSearch {
     }
 }
 
+public extension TripTime {
+    /// Times to offer for leaving, on the clock's 5 minutes: close together at first, then on the quarter and half hours.
+    /// Starts around the first train, so that none of them are before there is one.
+    static func leaving(from now: Date = .now, firstTrain: Date? = nil) -> [TripTime] {
+        let soon = Self.rounded(now + 5 * 60, up: true, to: 5)
+        let first = max(soon, firstTrain.map({ Self.rounded($0, up: false, to: 5) }) ?? soon)
+        return Self.spread(from: first, steps: [(10, 5), (10, 15), (15, 15), (30, 30), (30, 30)]).map({ TripTime(type: .leave, time: $0) })
+    }
+    /// Times to offer for arriving, starting with the first one that can be made.
+    static func arriving(earliest: Date) -> [TripTime] {
+        return Self.spread(from: Self.rounded(earliest, up: true, to: 5), steps: [(10, 15), (15, 15), (15, 15), (30, 30), (30, 30)]).map({ TripTime(type: .arrive, time: $0) })
+    }
+    /// Each time is at least `gap` minutes after the one before, moved up to the clock's next multiple of `mark` minutes.
+    private static func spread(from first: Date, steps: [(gap: Double, mark: Double)]) -> [Date] {
+        return steps.reduce(into: [first], {times, step in
+            times.append(Self.rounded(times.last! + step.gap * 60, up: true, to: step.mark))
+        })
+    }
+    /// The Bay Area is whole hours from UTC, so this lines up with its clocks.
+    private static func rounded(_ date: Date, up: Bool, to minutes: Double) -> Date {
+        let parts = date.timeIntervalSince1970 / (minutes * 60)
+        return Date(timeIntervalSince1970: parts.rounded(up ? .up : .down) * minutes * 60)
+    }
+}
+
 /// The order stations are suggested in.
 public enum StationOrder {
     /// Where to start: the closest station, or a fixed one without a location.

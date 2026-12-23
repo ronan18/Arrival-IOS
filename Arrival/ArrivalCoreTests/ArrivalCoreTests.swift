@@ -242,6 +242,29 @@ final class ArrivalCoreTests: XCTestCase {
         XCTAssertEqual(states.map({ $0.stopTimes[stop.id]?.departure }), [120])
     }
 
+    /// Matching predictions with the first station's trains can finish after the whole schedule is there.
+    func testLatePredictionsDontReplaceNewerOnes() async throws {
+        let manager = ArrivalDataManager(directory: directory)
+        await manager.loadData()
+        let whole = await manager.wholeSchedule(), schedule = try XCTUnwrap(whole)
+        let stop = try XCTUnwrap(Self.schedule.stopTimes.all.first)
+        func updates(_ delay: TimeInterval) -> RealtimeUpdates {
+            RealtimeUpdates(day: .now, delays: [stop.id: .init(arrival: delay, departure: delay)])
+        }
+        XCTAssertTrue(manager.setRealtime(updates(60), madeAt: 100, for: schedule, onlyStation: nil))
+        // From before the schedule was replaced
+        XCTAssertFalse(manager.setRealtime(updates(120), madeAt: 200, for: ArrivalGTFSCore(db: Self.schedule), onlyStation: "ROCK"))
+        XCTAssertEqual(manager.recentRealtime?.delays[stop.id]?.departure, 60)
+        XCTAssertFalse(manager.isLoadingTrains)
+        // From before BART's latest
+        var feed = TransitRealtime_FeedMessage()
+        feed.header.gtfsRealtimeVersion = "1.0"
+        feed.header.timestamp = UInt64(Date.now.timeIntervalSince1970)
+        await manager.handleRTUpdate(feed)
+        XCTAssertFalse(manager.setRealtime(updates(180), madeAt: feed.header.timestamp - 30, for: schedule, onlyStation: nil))
+        XCTAssertNil(manager.recentRealtime?.delays[stop.id])
+    }
+
     func testSearchFindsAbbreviations() {
         for (text, expected) in [("SFO", "SFIA"), ("sfo airport", "SFIA"), ("sfia", "SFIA"), ("oak", "OAKL"), ("OAK Airport", "OAKL"),
                                  ("embr", "EMBR"), ("16th", "16TH"), ("dbrk", "DBRK"), ("pittsburg/bay", "PITT"), ("Powell", "POWL")] {
@@ -306,6 +329,42 @@ final class ArrivalCoreTests: XCTestCase {
         XCTAssertEqual(say(12), "Change to the Berryessa train at 19th Street, platform 2, leaving in 2 minutes. You get to Fruitvale at 12:21 PM.")
         XCTAssertEqual(say(15), "Your next stop is Fruitvale. Get off there. You get to Fruitvale at 12:21 PM.")
         XCTAssertEqual(say(30), "You're at Fruitvale.")
+    }
+
+    func testSaysWhyThereAreNoTrains() async throws {
+        defer { StubBART.error = nil }
+        // As if this had been downloaded from the address below, which still has the same one
+        let folder = directory.appendingPathComponent("current")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for (name, text) in [
+            "agency.txt": "agency_id\nBART\n", "stops.txt": "stop_id,location_type\nROCK,0\n", "routes.txt": "route_id,route_type\n1,1\n",
+            "trips.txt": "route_id,service_id,trip_id\n1,a,t1\n",
+            "stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\nt1,05:48:00,05:48:00,ROCK,0\n",
+            "calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\na,1,1,1,1,1,1,1,20260101,20991231\n",
+            "arrival_feed.json": #"{"version":"https://feed.test/gtfs.zip ","firstDay":"20260101","lastDay":"20991231"}"#
+        ] {
+            try Data(text.utf8).write(to: folder.appendingPathComponent(name))
+        }
+        let feed = GTFSFeedStore(directory: directory, feedURL: URL(string: "https://feed.test/gtfs.zip")!, session: StubBART.session)
+        let manager = ArrivalDataManager(directory: directory, feed: feed)
+        await manager.loadData()
+        let lastDay = Date(timeIntervalSince1970: 4_102_430_400) // December 31, 2099, noon in the Bay Area
+        let after = lastDay + 2 * 24 * 3600
+
+        let fine = await manager.scheduleProblem(at: .now)
+        XCTAssertNil(fine)
+        let far = await manager.scheduleProblem(at: after)
+        XCTAssertEqual(far, .tooFarAhead(lastDay))
+        StubBART.error = .notConnectedToInternet
+        let offline = await manager.scheduleProblem(at: after, now: after)
+        XCTAssertEqual(offline, .ended(lastDay))
+        StubBART.error = nil
+        let same = await manager.scheduleProblem(at: after, now: after)
+        XCTAssertEqual(same, .notReplaced(lastDay))
+
+        XCTAssertEqual(SpokenAnswer.problem(.ended(lastDay)), "The BART schedule on this device ended December 31, and I couldn't download the new one. Check your connection and try again.")
+        XCTAssertEqual(SpokenAnswer.problem(.notReplaced(lastDay)), "The BART schedule on this device ended December 31, and BART doesn't have a new one yet.")
+        XCTAssertEqual(SpokenAnswer.problem(.tooFarAhead(lastDay)), "The BART schedule on this device only goes through December 31.")
     }
 
     func testAnswersFromTheSchedule() async throws {
@@ -373,6 +432,19 @@ final class ArrivalCoreTests: XCTestCase {
             XCTAssertEqual(colors.count, Set(colors).count, station.stopName)
             XCTAssertFalse(colors.contains("000000"), station.stopName)
         }
+    }
+
+    func testSuggestsRoundTimes() {
+        let noon = Date(timeIntervalSince1970: 1_798_056_000)
+        func minutes(_ times: [TripTime]) -> [Double] {
+            return times.map({ $0.time.timeIntervalSince(noon) / 60 })
+        }
+        XCTAssertEqual(minutes(TripTime.leaving(from: noon + 12 * 60 + 20)), [20, 30, 45, 60, 90, 120])
+        // At night, start with the first train in the morning
+        XCTAssertEqual(minutes(TripTime.leaving(from: noon, firstTrain: noon + 303 * 60)), [300, 310, 330, 345, 390, 420])
+        // Never before the trip can be done
+        XCTAssertEqual(minutes(TripTime.arriving(earliest: noon + 41 * 60)), [45, 60, 75, 90, 120, 150])
+        XCTAssertEqual(minutes(TripTime.arriving(earliest: noon + 45 * 60)).first, 45)
     }
 
     func testLearnsChoices() async {

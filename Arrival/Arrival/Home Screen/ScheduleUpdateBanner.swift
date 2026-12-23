@@ -84,6 +84,39 @@ struct ScheduleUpdateBanner: View {
     }
 }
 
+/// Takes the place of the trains when the schedule on this device is over. Arrival looks for a new one by itself, so this
+/// is mostly for someone who hasn't been online.
+struct ScheduleEndedView: View {
+    @EnvironmentObject var appState: AppState
+    
+    private var message: String {
+        let status = self.appState.scheduleSummary?.status
+        if (self.appState.scheduleUpdate == .failed) {
+            return "Couldn't reach BART. Check your connection and try again."
+        }
+        if let status = status, let checked = status.lastChecked, status.current.hasEnded(at: checked) {
+            return "BART didn't have a new one yet when Arrival last checked, \(checked.bayDayAndTime)."
+        }
+        return "Download BART's new schedule to see trains."
+    }
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "calendar.badge.exclamationmark").font(.system(size: 60)).symbolRenderingMode(.hierarchical).foregroundColor(Color("ArrivalBlue")).accessibilityHidden(true)
+            Text("Schedule Ended").font(.title2).bold()
+            if let ended = self.appState.scheduleSummary?.status.current.lastDay {
+                Text("The BART schedule on this device ended \(ended.bayFullDay). \(self.message)").font(.subheadline)
+            }
+            Button(action: {
+                Task {
+                    await self.appState.updateSchedule(force: true)
+                }
+            }) {
+                Label(self.appState.scheduleUpdate.isWorking ? "checking" : "download schedule", systemImage: "arrow.down.circle.fill").foregroundColor(.white)
+            }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).disabled(self.appState.scheduleUpdate.isWorking).padding(.top, 5)
+        }.padding().frame(maxWidth: .infinity).multilineTextAlignment(.center).foregroundColor(Color("TextColor"))
+    }
+}
+
 /// Liquid Glass, or the closest thing to it before iOS 26.
 struct Glass<Background: SwiftUI.Shape>: ViewModifier {
     let shape: Background

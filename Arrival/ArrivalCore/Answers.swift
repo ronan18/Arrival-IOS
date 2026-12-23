@@ -56,7 +56,39 @@ public enum AnswerError: Error {
     case noSchedule
 }
 
+/// Why the schedule on this device has no trains for a time.
+public enum ScheduleProblem: Equatable {
+    /// It is over, and the new one couldn't be downloaded.
+    case ended(Date)
+    /// It is over, and BART doesn't have a new one yet.
+    case notReplaced(Date)
+    /// It is still good, but doesn't go that far ahead.
+    case tooFarAhead(Date)
+}
+
 public extension ArrivalDataManager {
+    /// Finds out why there are no trains. If the schedule is over, this tries to get the new one first, but doesn't keep
+    /// anyone waiting if that is slow.
+    /// - Parameter time: when there should be trains.
+    /// - Returns: nil if the schedule isn't the reason, or isn't anymore. Then it is worth looking again.
+    func scheduleProblem(at time: Date, now: Date = .now, atMost seconds: TimeInterval = 10) async -> ScheduleProblem? {
+        guard let current = await self.scheduleSummary()?.status.current, current.hasEnded(at: max(time, now)) else {
+            return nil
+        }
+        guard current.hasEnded(at: now) else {
+            return .tooFarAhead(current.lastDay)
+        }
+        let started = Date.now
+        let update = Task {
+            _ = try? await self.checkForUpdates(force: true, onStage: {_ in})
+        }
+        await Self.wait(for: update, atMost: seconds)
+        guard let status = await self.scheduleSummary()?.status, status.current.hasEnded(at: now) else {
+            return nil
+        }
+        // Only when BART really answered
+        return (status.lastChecked ?? .distantPast) >= started ? .notReplaced(status.current.lastDay) : .ended(status.current.lastDay)
+    }
     /// Gets stations ready, and trains as soon as they are asked for. The app doesn't have to be open, or have been
     /// opened before.
     func prepare(near location: CLLocation? = nil) async throws {
@@ -80,6 +112,10 @@ public extension ArrivalDataManager {
         let update = Task {
             await self.updateRealtime()
         }
+        await Self.wait(for: update, atMost: seconds)
+    }
+    /// Waits for something to finish, but not for long. It goes on after that.
+    private static func wait(for update: Task<Void, Never>, atMost seconds: TimeInterval) async {
         let first = FirstOnly()
         await withCheckedContinuation({(continuation: CheckedContinuation<Void, Never>) in
             Task {
@@ -183,6 +219,17 @@ private final class FirstOnly: @unchecked Sendable {
 
 /// Puts answers into words, short enough to listen to.
 public enum SpokenAnswer {
+    /// Why there are no trains, for when that is because of the schedule.
+    public static func problem(_ problem: ScheduleProblem) -> String {
+        switch problem {
+        case .ended(let day):
+            return "The BART schedule on this device ended \(Self.format(day, "MMMM d")), and I couldn't download the new one. Check your connection and try again."
+        case .notReplaced(let day):
+            return "The BART schedule on this device ended \(Self.format(day, "MMMM d")), and BART doesn't have a new one yet."
+        case .tooFarAhead(let day):
+            return "The BART schedule on this device only goes through \(Self.format(day, "MMMM d"))."
+        }
+    }
     /// - Parameter direction: what was asked for, along with the line. Said again, so that it's clear what this is about.
     public static func departures(_ departures: [Departure], from station: String, toward: String? = nil, direction: TrainDirection? = nil, line: BARTLine? = nil, now: Date = .now) -> String {
         let next = departures.prefix(3)

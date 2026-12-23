@@ -34,7 +34,7 @@ struct HomeScreen: View {
                 }.pickerStyle(SegmentedPickerStyle()).disabled(self.appState.arrivals.isEmpty).padding(.bottom, 5)
             }
             ScrollView {
-                if (self.appState.isLoadingArrivals) {
+                if (self.appState.isLoadingArrivals && !self.appState.needsNewSchedule) {
                     ArrivalSkeletons(isTrip: self.appState.toStation != nil)
                 }
                 if (self.appState.visibleArrivals.isEmpty && !self.appState.arrivals.isEmpty) {
@@ -49,7 +49,9 @@ struct HomeScreen: View {
                     
                     
                 }
-                if (self.appState.arrivals.isEmpty && !self.appState.isLoadingArrivals && !self.appState.cycling && !self.appState.scheduleUpdate.isWorking) {
+                if (self.appState.needsNewSchedule) {
+                    ScheduleEndedView().environmentObject(appState)
+                } else if (self.appState.arrivals.isEmpty && !self.appState.isLoadingArrivals && !self.appState.cycling && !self.appState.scheduleUpdate.isWorking) {
                     if (self.appState.fromStation != nil) {
                         Text(self.appState.toStation == nil ? "No upcoming trains" : "No trips found for this time").font(.headline).padding(.vertical)
                     }

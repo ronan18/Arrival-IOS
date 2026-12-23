@@ -157,8 +157,8 @@ public class ArrivalDataManager {
     }
     
     /// The app uses `shared`. Tests make their own, so they don't get in its way.
-    init(directory: URL = ArrivalDataManager.scheduleDirectory, realtime: RTManager = RTManager(directory: ArrivalDataManager.sharedDirectory.appendingPathComponent("Live", isDirectory: true))) {
-        self.feed = GTFSFeedStore(directory: directory)
+    init(directory: URL = ArrivalDataManager.scheduleDirectory, realtime: RTManager = RTManager(directory: ArrivalDataManager.sharedDirectory.appendingPathComponent("Live", isDirectory: true)), feed: GTFSFeedStore? = nil) {
+        self.feed = feed ?? GTFSFeedStore(directory: directory)
         self.rt = realtime
         self.rt.setHandler(handle: {[weak self] feed in
             await self?.handleRTUpdate(feed)
@@ -422,12 +422,24 @@ public class ArrivalDataManager {
          print("realtime updates for", rtStopTimes.count, "stops")
          // Planned around too, since getting to another platform can take longer
          updates.platforms = platforms
-         self.realtime = updates
-         self.scheduleLock.withLock {
-             self.currentPlatforms = platforms
-             self.realtimeStation = onlyStation
+         guard self.setRealtime(updates, madeAt: feedMessage.header.timestamp, for: schedule, onlyStation: onlyStation) else {
+             return
          }
          await self.rtUpdateHandler(RealtimeState(stopTimes: rtStopTimes))
+    }
+    /// Starts using predictions, unless something newer turned up while they were being matched with the schedule.
+    /// A new schedule goes through the last ones again by itself.
+    /// - Returns: whether they are in use.
+    func setRealtime(_ updates: RealtimeUpdates, madeAt timestamp: UInt64, for schedule: ArrivalGTFSCore, onlyStation: String?) -> Bool {
+        return self.scheduleLock.withLock {
+            guard self.currentSchedule === schedule, (self.lastFeed?.header.timestamp ?? 0) <= timestamp else {
+                return false
+            }
+            self.currentRealtime = updates
+            self.currentPlatforms = updates.platforms
+            self.realtimeStation = onlyStation
+            return true
+        }
     }
 }
 
