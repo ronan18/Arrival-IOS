@@ -451,6 +451,36 @@ final class ArrivalCoreTests: XCTestCase {
         }
     }
 
+    func testExtraTransferTimeSetting() async throws {
+        StubBART.error = .notConnectedToInternet
+        let key = ArrivalDataManager.extraTransferMinutesKey, before = UserDefaults.standard.object(forKey: key)
+        defer {
+            StubBART.error = nil
+            UserDefaults.standard.set(before, forKey: key)
+        }
+        let manager = ArrivalDataManager(directory: directory.appendingPathComponent("Schedule"), realtime: RTManager(directory: directory.appendingPathComponent("Live"), session: StubBART.session))
+        try await manager.prepare()
+        await manager.loadData()
+        let from = try XCTUnwrap(manager.stations.byStopID("FTVL")), to = try XCTUnwrap(manager.stations.byStopID("OAKL"))
+        // How long there is to get to the airport train, at the least
+        func shortest(extra minutes: Int) async throws -> TimeInterval {
+            UserDefaults.standard.set(minutes, forKey: key)
+            let time = TripTime(type: .leave, time: max(Date(timeIntervalSince1970: 1_798_056_000), .now))
+            let waits = await manager.tripPlans(from: from, to: to, time: time, count: 10).flatMap({ arrival -> [TimeInterval] in
+                guard case .tripPlan(let trip) = arrival.type else { return [] }
+                return trip.steps.compactMap({ step in
+                    if case .tranfer(let change) = step, change.station == "COLS" { return change.duration }
+                    return nil
+                })
+            })
+            return try XCTUnwrap(waits.min())
+        }
+        let usual = try await shortest(extra: 0), longer = try await shortest(extra: 10)
+        XCTAssertGreaterThanOrEqual(usual, 300)
+        XCTAssertLessThan(usual, 900)
+        XCTAssertGreaterThanOrEqual(longer, 900)
+    }
+
     /// Getting on the wrong train, or not on the right one.
     func testReplanning() async throws {
         StubBART.error = .notConnectedToInternet

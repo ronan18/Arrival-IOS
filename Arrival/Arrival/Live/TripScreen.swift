@@ -76,10 +76,12 @@ struct TripScreen: View {
                         self.isChoosing = true
                     }
                 } else {
-                    if let connection = self.trip.connection(after: index - 1) {
-                        TripChangeText(leg: leg, connection: connection, backup: self.trip.backup)
+                    let connection = self.trip.connection(after: index - 1)
+                    if let connection {
+                        TripChangeText(leg: leg, connection: connection)
                     }
-                    TripLaterStep(leg: leg, visits: visits)
+                    // What a miss would cost only matters ahead of time if that could well happen
+                    TripLaterStep(leg: leg, visits: visits, backup: connection?.isTight == true && self.trip.backup?.trip == leg.trip ? self.trip.backup : nil)
                 }
             }
         }
@@ -385,7 +387,6 @@ private struct TripProgressBar: View {
 private struct TripChangeText: View {
     let leg: LiveTripPlan.Leg
     let connection: LiveTripStatus.Connection
-    let backup: ActiveTrip.Backup?
     private var text: String {
         let station = self.leg.from.name
         let time: String
@@ -402,12 +403,6 @@ private struct TripChangeText: View {
         VStack(spacing: 2) {
             if (self.connection.isTight) {
                 (Text(Image(systemName: "exclamationmark.triangle.fill")).foregroundColor(.orange) + Text(" \(self.text)")).font(.subheadline.bold())
-                if let backup = self.backup, backup.trip == self.leg.trip {
-                    // Counts down even when nothing else changes
-                    TimelineView(.periodic(from: .now, by: 5)) {context in
-                        Text(backup.text(at: context.date)).font(.subheadline).foregroundColor(.secondary)
-                    }
-                }
             } else {
                 Text(self.text).font(.subheadline)
             }
@@ -416,11 +411,21 @@ private struct TripChangeText: View {
 }
 
 extension ActiveTrip.Backup {
-    /// For example "next one in 15 minutes, arrives 9:02am"
+    /// For the train to take now, such as "next one in 15 minutes, arrives 9:02am"
     func text(at now: Date) -> String {
         let minutes = Int(self.departs.timeIntervalSince(now)) / 60
-        let wait = minutes < 1 ? "now" : "in \(minutes) \(minutes == 1 ? "minute" : "minutes")"
+        return self.text(minutes < 1 ? "now" : "in \(Self.length(minutes))")
+    }
+    /// For a train later on, such as "next one 15 minutes later, arrives 9:02am". How long that is from now says little then.
+    /// - Parameter train: when the train that this is instead of leaves.
+    func text(after train: Date) -> String {
+        return self.text("\(Self.length(max(1, Int((self.departs.timeIntervalSince(train) / 60).rounded())))) later")
+    }
+    private func text(_ wait: String) -> String {
         return "next one \(wait), arrives \(self.arrives.bayTime.lowercased().filter({ !$0.isWhitespace }))"
+    }
+    private static func length(_ minutes: Int) -> String {
+        return "\(minutes) \(minutes == 1 ? "minute" : "minutes")"
     }
 }
 
@@ -530,6 +535,8 @@ private struct TripArrivedStep: View {
 private struct TripLaterStep: View {
     let leg: LiveTripPlan.Leg
     let visits: [LiveTripPlan.Visit]
+    /// The next train after this one, if this one could be missed.
+    let backup: ActiveTrip.Backup?
     @State var expanded = false
     var body: some View {
         let between = 1..<(self.leg.stops.count - 1)
@@ -545,6 +552,9 @@ private struct TripLaterStep: View {
                     LiveLabel(isPredicted: TripWords.isPredicted(self.visits))
                 }
             }.accessibilityElement(children: .combine)
+            if let backup = self.backup {
+                Text(backup.text(after: Date(timeIntervalSince1970: TimeInterval(self.visits[0].departs)))).font(.subheadline).foregroundColor(.secondary)
+            }
             if (between.isEmpty) {
                 Text(TripWords.ride(self.visits)).font(.subheadline)
             } else {

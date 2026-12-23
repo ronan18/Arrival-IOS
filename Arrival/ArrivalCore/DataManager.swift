@@ -296,19 +296,25 @@ public class ArrivalDataManager {
             return Arrival(type: .train(.init(stopTime: time, trip: trip, route: route)))
         }
     }
+    /// The setting for how many more minutes someone wants to get to another platform, except across the same island.
+    public static let extraTransferMinutesKey = "extraTransferMinutes"
+    /// Read every time, so that Siri and trips that are going on follow it too.
+    var extraTimeToChange: TimeInterval {
+        return TimeInterval(max(0, UserDefaults.standard.integer(forKey: Self.extraTransferMinutesKey)) * 60)
+    }
     public func tripPlans(from: Stop, to: Stop, time: TripTime, count: Int = 5) async -> [Arrival] {
         guard let schedule = await self.wholeSchedule() else {
             return []
         }
         let paths: [[Connection]]
-        let realtime = self.recentRealtime
+        let realtime = self.recentRealtime, extra = self.extraTimeToChange
         switch time.type {
         case .now:
-            paths = await schedule.findPaths(from: from, to: to, at: .now, count: count, realtime: realtime)
+            paths = await schedule.findPaths(from: from, to: to, at: .now, count: count, realtime: realtime, extraTimeToChange: extra)
         case .leave:
-            paths = await schedule.findPaths(from: from, to: to, at: max(time.time, .now), count: count, realtime: realtime)
+            paths = await schedule.findPaths(from: from, to: to, at: max(time.time, .now), count: count, realtime: realtime, extraTimeToChange: extra)
         case .arrive:
-            paths = await schedule.findPaths(from: from, to: to, arriveBy: time.time, count: count, realtime: realtime)
+            paths = await schedule.findPaths(from: from, to: to, arriveBy: time.time, count: count, realtime: realtime, extraTimeToChange: extra)
         }
         return paths.compactMap {connections in
             guard connections.count > 0 else {

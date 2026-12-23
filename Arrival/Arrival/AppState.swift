@@ -405,7 +405,7 @@ public class AppState: ObservableObject {
        
     }
     /// Looks again with the latest delays, so late trains stay and changes that no longer work go.
-    private func updateArrivals() async {
+    func updateArrivals() async {
         guard let fromStation = self.fromStation, !self.arrivals.isEmpty else {
             return
         }

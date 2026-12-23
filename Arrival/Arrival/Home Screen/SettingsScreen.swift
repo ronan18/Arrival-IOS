@@ -6,12 +6,15 @@
 //
 
 import SwiftUI
+import ArrivalCore
 
 struct SettingsScreen: View {
     @EnvironmentObject var appState: AppState
     @AppStorage("displayNavigationTime") var displayNavigationTime = true
     @AppStorage(TripLocator.key) var followTripLocation = true
     @AppStorage(Usage.key) var shareUsage = true
+    @AppStorage(RideSharing.key) var improvePredictions = false
+    @AppStorage(ArrivalDataManager.extraTransferMinutesKey) var extraTransferMinutes = 0
     var version: String {
         let info = Bundle.main.infoDictionary
         return "v\(info?["CFBundleShortVersionString"] as? String ?? "") (\(info?["CFBundleVersion"] as? String ?? ""))"
@@ -30,10 +33,30 @@ struct SettingsScreen: View {
                 Section(header: Text("Station Search"), footer: Text("Disabling this will reduce the amount of cellular data Arrival uses").foregroundColor(.gray)) {
                     Toggle("Display walking and driving time", isOn: self.$displayNavigationTime)
                 }
+                Section(header: Text("Transfers"), footer: Text("Allows more time for transfers where you have to walk to another platform, such as by stairs or elevator. Transfers across the same platform aren't affected.").foregroundColor(.gray)) {
+                    Picker("Extra transfer time", selection: self.$extraTransferMinutes) {
+                        Text("None").tag(0)
+                        ForEach([1, 2, 3, 5, 10], id: \.self) {minutes in
+                            Text("\(minutes) min").tag(minutes)
+                        }
+                    }.onChange(of: self.extraTransferMinutes, perform: {_ in
+                        Task {
+                            await self.appState.updateArrivals()
+                        }
+                    })
+                }
                 Section(header: Text("Trips"), footer: Text("Let Arrival estimate what train you're on using your location.").foregroundColor(.gray)) {
                     Toggle("Use location in trip mode", isOn: self.$followTripLocation).onChange(of: self.followTripLocation, perform: {_ in
                         ActiveTrip.shared.updateLocator()
                     })
+                }
+                if (RideSharing.isAvailable) {
+                    Section(header: Text("Testing"), footer: Text("When using trip mode, track train locations using your phone's GPS. They're sent to Arrival anonymously.").foregroundColor(.gray)) {
+                        Toggle("Improve Arrival's ETA predictions", isOn: self.$improvePredictions).onChange(of: self.improvePredictions, perform: {_ in
+                            RideSharing.shared.settingChanged()
+                            ActiveTrip.shared.updateLocator()
+                        })
+                    }
                 }
                 Section(header: Text("Privacy"), footer: Text("Collect anonymous usage statistics to help improve Arrival.").foregroundColor(.gray)) {
                     Toggle("Share anonymous usage", isOn: self.$shareUsage).onChange(of: self.shareUsage, perform: {_ in

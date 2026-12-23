@@ -90,6 +90,12 @@ final class ActiveTrip: ObservableObject {
     private var failedFixes = 0
     
     private init() {
+        self.locator.onSpots = {[weak self] spots in
+            guard let self = self, let plan = self.plan, let status = self.status, status.phase != .arrived else {
+                return
+            }
+            RideSharing.shared.add(spots, on: plan.legs[status.leg])
+        }
         guard let data = UserDefaults.standard.data(forKey: Self.key), let saved = try? JSONDecoder().decode(Saved.self, from: data) else {
             LiveUpdates.shared.resume(plan: nil)
             return
@@ -207,6 +213,9 @@ final class ActiveTrip: ObservableObject {
             return
         }
         self.locator.start()
+        Task {
+            await RideSharing.shared.sendWaiting()
+        }
         TripLog.add("opened, following location \(self.locator.isRunning)")
         Task {
             await TripBuzz.checkPermission()
@@ -239,6 +248,7 @@ final class ActiveTrip: ObservableObject {
         self.timer?.invalidate()
         self.timer = nil
         self.locator.stop()
+        RideSharing.shared.finish()
         TripBuzz.cancel()
     }
     /// Call when the setting changes.

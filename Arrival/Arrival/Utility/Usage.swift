@@ -183,6 +183,10 @@ enum Usage {
         let info = Bundle.main.infoDictionary
         return "\(version ?? info?["CFBundleShortVersionString"] as? String ?? "?") (\(build ?? info?["CFBundleVersion"] as? String ?? "?"))"
     }
+    /// Whether this is a version for testing, from TestFlight or Xcode.
+    static var isTesting: Bool {
+        return self.channel != .appstore
+    }
     private static let channel: UsageChannel = {
         #if DEBUG
         return .development

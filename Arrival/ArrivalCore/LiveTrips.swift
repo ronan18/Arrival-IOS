@@ -120,7 +120,7 @@ public extension ArrivalDataManager {
     /// The rest of a trip, for someone who is on or taking a train that may not be the planned one.
     /// - Parameter next: the first station where they can still get off.
     func replan(_ plan: LiveTripPlan, from index: Int, aboard trip: String, day: String, next: String? = nil) async -> LiveTripPlan? {
-        guard let schedule = await self.wholeSchedule(), let date = Self.day(day), let connections = await schedule.findPath(aboard: trip, on: date, from: plan.legs[index].from.station, next: next, to: plan.to.station, realtime: self.recentRealtime) else {
+        guard let schedule = await self.wholeSchedule(), let date = Self.day(day), let connections = await schedule.findPath(aboard: trip, on: date, from: plan.legs[index].from.station, next: next, to: plan.to.station, realtime: self.recentRealtime, extraTimeToChange: self.extraTimeToChange) else {
             return nil
         }
         return await self.replacing(plan, from: index, with: TripPlan(connections: connections))

@@ -49,6 +49,7 @@
 		C5B100512EE0000100000001 /* Usage.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5B100502EE0000100000001 /* Usage.swift */; };
 		C5B100532EE0000100000001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = C5B100522EE0000100000001 /* PrivacyInfo.xcprivacy */; };
 		C5B100312EE0000100000001 /* TripLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5B100302EE0000100000001 /* TripLog.swift */; };
+		EBEBD97158EE4F2BA891EDA8 /* RideSharing.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4D7C0AA97204C7DBE6F78BD /* RideSharing.swift */; };
 		C5B1000C2EE0000100000001 /* StationLiveButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5B100062EE0000100000001 /* StationLiveButton.swift */; };
 		C5B1000E2EE0000100000001 /* LiveTrips.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5B1000D2EE0000100000001 /* LiveTrips.swift */; };
 		C5B100122EE0000100000001 /* ArrivalWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5B1000F2EE0000100000001 /* ArrivalWidgets.swift */; };
@@ -201,6 +202,7 @@
 		C5B100502EE0000100000001 /* Usage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Usage.swift; sourceTree = "<group>"; };
 		C5B100522EE0000100000001 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		C5B100302EE0000100000001 /* TripLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TripLog.swift; sourceTree = "<group>"; };
+		D4D7C0AA97204C7DBE6F78BD /* RideSharing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RideSharing.swift; sourceTree = "<group>"; };
 		C5B100062EE0000100000001 /* StationLiveButton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StationLiveButton.swift; sourceTree = "<group>"; };
 		C5B1000D2EE0000100000001 /* LiveTrips.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveTrips.swift; sourceTree = "<group>"; };
 		C5B1000F2EE0000100000001 /* ArrivalWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArrivalWidgets.swift; sourceTree = "<group>"; };
@@ -439,6 +441,7 @@
 				C5B100452EE0000100000001 /* TripAnswer.swift */,
 				C5B100052EE0000100000001 /* TripScreen.swift */,
 				C5B100302EE0000100000001 /* TripLog.swift */,
+				D4D7C0AA97204C7DBE6F78BD /* RideSharing.swift */,
 				C5B100062EE0000100000001 /* StationLiveButton.swift */,
 			);
 			path = Live;
@@ -765,6 +768,7 @@
 				C5B100462EE0000100000001 /* TripAnswer.swift in Sources */,
 				C5B1000B2EE0000100000001 /* TripScreen.swift in Sources */,
 				C5B100312EE0000100000001 /* TripLog.swift in Sources */,
+				EBEBD97158EE4F2BA891EDA8 /* RideSharing.swift in Sources */,
 				C5B100512EE0000100000001 /* Usage.swift in Sources */,
 				C5B1000C2EE0000100000001 /* StationLiveButton.swift in Sources */,
 				C5A700382ED9000100000001 /* SiriViews.swift in Sources */,
