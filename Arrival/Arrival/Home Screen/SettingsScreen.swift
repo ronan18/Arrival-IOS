@@ -33,7 +33,7 @@ struct SettingsScreen: View {
                 Section(header: Text("Station Search"), footer: Text("Disabling this will reduce the amount of cellular data Arrival uses").foregroundColor(.gray)) {
                     Toggle("Display walking and driving time", isOn: self.$displayNavigationTime)
                 }
-                Section(header: Text("Transfers"), footer: Text("Allows more time for transfers where you have to walk to another platform, such as by stairs or elevator. Transfers across the same platform aren't affected.").foregroundColor(.gray)) {
+                Section(header: Text("Transfers"), footer: Text("Allow for more time for transfers between platforms.").foregroundColor(.gray)) {
                     Picker("Extra transfer time", selection: self.$extraTransferMinutes) {
                         Text("None").tag(0)
                         ForEach([1, 2, 3, 5, 10], id: \.self) {minutes in
