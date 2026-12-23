@@ -13,7 +13,7 @@ import SwiftUI
 @available(iOS 27.0, *)
 struct NextTrainsIntent: AppIntent, PredictableIntent {
     static let title: LocalizedStringResource = "Get Next Trains"
-    static let description = IntentDescription("Gets when the next BART trains leave a station, with live delays. Use this for departures, not for planning a trip with changes.", categoryName: "Trains")
+    static let description = IntentDescription("Gets when the next BART trains leave a station, with live delays. Can be only for one line, such as the yellow line, or one direction. Use this for departures, not for planning a trip with changes.", categoryName: "Trains")
     static let supportedModes: IntentModes = .background
     
     @Parameter(title: "Station", description: "The BART station to leave from. Leave this out to use the closest station.")
@@ -22,11 +22,14 @@ struct NextTrainsIntent: AppIntent, PredictableIntent {
     var toward: StationEntity?
     @Parameter(title: "Direction", description: "Only include northbound or southbound trains.")
     var direction: DirectionOption?
+    @Parameter(title: "Line", description: "Only include trains on this BART line. People call lines by their color, such as \"the yellow train\".")
+    var line: LineOption?
     
     static var parameterSummary: some ParameterSummary {
         Summary("Get the next trains from \(\.$station)") {
             \.$toward
             \.$direction
+            \.$line
         }
     }
     static var predictionConfiguration: some IntentPredictionConfiguration {
@@ -44,8 +47,8 @@ struct NextTrainsIntent: AppIntent, PredictableIntent {
             throw SiriError.sameStation
         }
         await realtime
-        let departures = await ArrivalDataManager.shared.departures(from: start, toward: toward, direction: self.direction?.direction)
-        let answer = SpokenAnswer.departures(departures, from: start.shortName, toward: toward?.shortName)
+        let departures = await ArrivalDataManager.shared.departures(from: start, toward: toward, direction: self.direction?.direction, line: self.line?.line)
+        let answer = SpokenAnswer.departures(departures, from: start.shortName, toward: toward?.shortName, direction: self.direction?.direction, line: self.line?.line)
         return .result(value: departures.prefix(10).map(TrainEntity.init), dialog: "\(answer)", view: SiriTrainsView(station: start.shortName, departures: Array(departures.prefix(4))))
     }
 }
@@ -150,7 +153,7 @@ struct OpenStationIntent: OpenIntent {
     static let title: LocalizedStringResource = "Open BART Station"
     static let description = IntentDescription("Opens a BART station's trains in Arrival.", categoryName: "Trains")
     
-    @Parameter(title: "Station")
+    @Parameter(title: "Station", description: "The BART station to open.")
     var target: StationEntity
     
     @MainActor
@@ -187,7 +190,7 @@ extension TrainArrivalIntent: ToolIntent {}
 extension ServiceAlertsIntent: ToolIntent {}
 
 @available(iOS 27.0, *)
-private enum StationFinder {
+enum StationFinder {
     /// The station that was asked for, or else the closest one. Asks if there is no telling which that is.
     @MainActor
     static func start(_ chosen: StationEntity?, asking parameter: IntentParameter<StationEntity?>) async throws -> Stop {
@@ -216,6 +219,8 @@ struct ArrivalShortcuts: AppShortcutsProvider {
             "Next BART train in \(.applicationName)",
             "Next trains from \(\.$station) in \(.applicationName)",
             "When is the next train from \(\.$station) in \(.applicationName)",
+            "When is the next \(\.$line) train in \(.applicationName)",
+            "Next \(\.$line) line train in \(.applicationName)",
             "Get \(\.$station) trains in \(.applicationName)"
         ], shortTitle: "Next Trains", systemImageName: "tram.fill")
         AppShortcut(intent: PlanTripIntent(), phrases: [
@@ -225,6 +230,21 @@ struct ArrivalShortcuts: AppShortcutsProvider {
             "Plan a trip to \(\.$destination) in \(.applicationName)",
             "How do I get to \(\.$destination) with \(.applicationName)"
         ], shortTitle: "Plan a Trip", systemImageName: "point.topleft.down.to.point.bottomright.curvepath")
+        AppShortcut(intent: TripStatusIntent(), phrases: [
+            "What's my next stop in \(.applicationName)",
+            "When do I get there in \(.applicationName)",
+            "Where do I get off in \(.applicationName)",
+            "How is my trip in \(.applicationName)"
+        ], shortTitle: "My Trip", systemImageName: "location.fill")
+        AppShortcut(intent: StartTripIntent(), phrases: [
+            "Start a trip in \(.applicationName)",
+            "Start a trip to \(\.$destination) in \(.applicationName)",
+            "Take me to \(\.$destination) with \(.applicationName)"
+        ], shortTitle: "Start a Trip", systemImageName: "play.circle.fill")
+        AppShortcut(intent: EndTripIntent(), phrases: [
+            "End my trip in \(.applicationName)",
+            "Stop my trip in \(.applicationName)"
+        ], shortTitle: "End Trip", systemImageName: "stop.circle.fill")
         AppShortcut(intent: ServiceAlertsIntent(), phrases: [
             "Check for delays in \(.applicationName)",
             "Are there BART delays in \(.applicationName)",

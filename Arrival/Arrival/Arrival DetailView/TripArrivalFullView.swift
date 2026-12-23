@@ -145,7 +145,8 @@ struct PlanRideStep: View {
                     TimeDisplayText(self.departs, mode: .etd)
                 }
                 if (self.intermediates.count > 0 && self.end != nil && self.start != nil) {
-                    DisclosureGroup("\(Int(self.arrives.timeIntervalSince(self.departs) / 60)) min, \(self.intermediates.count) \(self.intermediates.count == 1 ? "stop" : "stops")", isExpanded: self.$expanded) {
+                    // Counting the one to get off at, like during the trip
+                    DisclosureGroup("\(Int(self.arrives.timeIntervalSince(self.departs) / 60)) min, \(self.intermediates.count + 1) stops", isExpanded: self.$expanded) {
                         ForEach(intermediates.sorted(by: {a, b in
                             return a.arrivalTime < b.arrivalTime
                         })) {stopTime in
@@ -168,7 +169,7 @@ struct PlanRideStep: View {
                           
                            
                             Text(String(Int(self.arrives.timeIntervalSince(self.departs) / 60))).font(.subheadline)
-                            Text(" min").font(.caption)
+                            Text(" min, 1 stop").font(.subheadline)
                             Spacer()
                         }.padding(.vertical, 2)
                     }
@@ -188,9 +189,7 @@ struct PlanRideStep: View {
                     TimeDisplayText(self.arrives, mode: .etd)
                 }
             }.padding(.leading, 20).padding([.vertical,.trailing]).foregroundColor(Color("TextColor"))
-        }.cornerRadius(10).background(Color("CardBG")).overlay(HStack{Rectangle().frame(width: 10).foregroundColor(self.redacted ? Color.gray : Color(bartColor: self.route?.routeColor)); Spacer()}).overlay(
-            RoundedRectangle(cornerRadius: CGFloat(10.0)).stroke(Color("CardBorder"), lineWidth:3)
-        ).cornerRadius(10.0).task {
+        }.card(line: self.redacted ? Color.gray : Color(bartColor: self.route?.routeColor)).task {
             self.trip = await ArrivalDataManager.shared.trip(tripId: self.ride.trip)
             self.route = await ArrivalDataManager.shared.route(id: self.trip?.routeId ?? "")
             self.ride.intermediaryStopTimes.forEach {time in

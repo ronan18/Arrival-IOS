@@ -70,8 +70,6 @@ struct BARTAlertCard: View {
                 }
             }.padding().foregroundColor(Color("TextColor"))
             Spacer()
-        }.background(Color("CardBG")).overlay(
-            RoundedRectangle(cornerRadius: CGFloat(10.0)).stroke(Color("CardBorder"), lineWidth:3)
-        ).cornerRadius(10.0)
+        }.card()
     }
 }

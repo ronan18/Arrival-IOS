@@ -7,8 +7,10 @@ import ArrivalCore
 import ArrivalLive
 import SwiftUI
 
-/// The trip someone is on, which takes the place of the home screen until they put it away or it is over. What to do now is
-/// at the top. Under it are the same steps as in the trip's details from before it started, except that they keep up.
+/// The trip someone is on, which takes the place of the home screen until they put it away or it is over.
+///
+/// It is one list of steps. The step to do now is opened up and says everything about it, what is done shrinks to a line,
+/// and what comes later stays short. Nothing is said twice.
 struct TripScreen: View {
     @EnvironmentObject var appState: AppState
     @ObservedObject var trip = ActiveTrip.shared
@@ -19,46 +21,39 @@ struct TripScreen: View {
         if let plan = self.trip.plan, let status = self.trip.status {
             VStack(spacing: 0) {
                 self.header(plan, status)
-                self.summary(plan, status)
                 Divider()
                 ScrollView {
-                    VStack {
-                        if (status.phase != .arrived) {
-                            Button(action: {
-                                self.isChoosing = true
-                            }) {
-                                Label(status.phase == .riding ? "I'm on a different train" : "take a different train", systemImage: "arrow.left.arrow.right").font(.subheadline.bold()).foregroundColor(.accentColor).padding(.vertical, 8)
-                            }
-                        }
-                        self.prompt(plan, status).padding(.bottom, 8)
+                    VStack(spacing: 12) {
                         ForEach(plan.legs.indices, id: \.self) {index in
+                            let leg = plan.legs[index]
                             let visits = self.trip.visits(leg: index)
-                            if (index > 0) {
-                                let arrived = self.trip.visits(leg: index - 1).last!.arrives
-                                // Once someone is there, it's how much longer
-                                TimelineView(.periodic(from: .now, by: 5)) {context in
-                                    Text(self.change(to: plan.legs[index], departs: visits[0].departs, since: status.phase == .changing && status.leg == index ? max(arrived, Int(context.date.timeIntervalSince1970)) : arrived)).font(.subheadline).multilineTextAlignment(.center)
-                                }.opacity(index < status.leg || (index == status.leg && status.phase != .changing) || status.phase == .arrived ? 0.5 : 1)
+                            if (index < status.leg || status.phase == .arrived) {
+                                TripDoneStep(leg: leg, visits: visits)
+                            } else if (index == status.leg) {
+                                TripCurrentStep(plan: plan, status: status, visits: visits) {
+                                    self.isChoosing = true
+                                }
+                            } else {
+                                if let connection = self.trip.connection(after: index - 1) {
+                                    TripChangeText(leg: leg, connection: connection, backup: self.trip.backup)
+                                }
+                                TripLaterStep(leg: leg, visits: visits)
                             }
-                            TripLegCard(leg: plan.legs[index], visits: visits, isOver: index < status.leg || status.phase == .arrived)
                         }
-                        Text("\(Image(systemName: "flag.checkered")) arrive at \(plan.to.name)").font(.subheadline).multilineTextAlignment(.center)
-                        self.endButton(status).padding(.top, 20)
-                    }.padding([.horizontal, .bottom])
+                        if (status.phase == .arrived) {
+                            Text("You're at \(plan.to.name)").font(.title2).bold().frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 8).accessibilityAddTraits(.isHeader)
+                        }
+                        self.endButton(status).padding(.top, 12)
+                    }.padding()
                 }
             }.background(Color(.systemBackground)).foregroundColor(Color("TextColor")).sheet(isPresented: self.$isChoosing) {
                 TripTrainChooser(leg: plan.legs[status.leg], destination: plan.to)
             }
         }
     }
-    /// What to do now.
+    /// Where this goes, and when it gets there.
     private func header(_ plan: LiveTripPlan, _ status: LiveTripStatus) -> some View {
-        HStack(alignment: .top) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(self.step(plan, status)).font(.title).bold().lineLimit(2).minimumScaleFactor(0.7).accessibilityAddTraits(.isHeader)
-                Text(self.detail(plan, status)).font(.subheadline)
-            }
-            Spacer()
+        VStack(alignment: .leading, spacing: 10) {
             Button(action: {
                 withAnimation {
                     self.trip.isShowing = false
@@ -66,127 +61,361 @@ struct TripScreen: View {
             }) {
                 Image(systemName: "chevron.down").font(.headline).frame(width: 44, height: 44).contentShape(Circle()).modifier(Glass(shape: Circle(), isInteractive: true))
             }.buttonStyle(.plain).accessibilityLabel("Hide trip")
-        }.padding([.horizontal, .top])
+            VStack(alignment: .leading, spacing: 0) {
+                Text(plan.to.name).font(.headline).lineLimit(1).minimumScaleFactor(0.6).accessibilityAddTraits(.isHeader)
+                HStack(alignment: .lastTextBaseline, spacing: 4) {
+                    Text(status.phase == .arrived ? "arrived" : "arrives").font(.subheadline)
+                    TripTimeText(status.finishes, font: .subheadline.bold())
+                }.accessibilityElement(children: .combine)
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal).padding(.top, 4).padding(.bottom, 12)
     }
+    @ViewBuilder
     private func endButton(_ status: LiveTripStatus) -> some View {
-        Button(action: {
-            if (status.phase == .arrived) {
+        if (status.phase == .arrived) {
+            Button(action: {
                 Task {
                     await self.trip.end()
                 }
-            } else {
+            }) {
+                Text("done").font(.headline).foregroundColor(.white).frame(maxWidth: .infinity)
+            }.buttonStyle(.borderedProminent).controlSize(.large).buttonBorderShape(.capsule).tint(Color("ArrivalBlue"))
+        } else {
+            Button(action: {
                 self.confirmEnd = true
-            }
-        }) {
-            Text(status.phase == .arrived ? "done" : "end trip").font(.headline).foregroundColor(.white).frame(maxWidth: .infinity)
-        }.buttonStyle(.borderedProminent).controlSize(.large).tint(status.phase == .arrived ? Color("ArrivalBlue") : .red).confirmationDialog("End this trip?", isPresented: self.$confirmEnd, titleVisibility: .visible) {
-            Button("End trip", role: .destructive) {
-                Task {
-                    await self.trip.end()
-                }
-            }
-        }
-    }
-    private func summary(_ plan: LiveTripPlan, _ status: LiveTripStatus) -> some View {
-        HStack {
-            VStack(alignment: .leading) {
-                Text(self.trip.visits(leg: 0)[0].hasLeft ? "Departed" : "Departs").font(.caption)
-                TripTimeText(self.trip.visits(leg: 0)[0].departs)
-            }
-            Spacer()
-            if (status.phase != .arrived) {
-                VStack(alignment: .center) {
-                    // Counts down even when nothing else changes
-                    TimelineView(.periodic(from: .now, by: 5)) {_ in
-                        let target = Date(timeIntervalSince1970: TimeInterval(status.target))
-                        VStack {
-                            Text((status.phase == .riding ? (status.leg + 1 < plan.legs.count ? "change" : "arrives") : "leaves") + (target.timeIntervalSinceNow < 60 ? "" : " in")).font(.caption)
-                            TimeDisplayText(target, mode: .timeTill)
-                        }
+            }) {
+                Text("end trip").font(.subheadline.bold()).foregroundColor(.red).padding(.horizontal, 24).frame(minHeight: 44).contentShape(Rectangle())
+            }.buttonStyle(.plain).confirmationDialog("End this trip?", isPresented: self.$confirmEnd, titleVisibility: .visible) {
+                Button("End trip", role: .destructive) {
+                    Task {
+                        await self.trip.end()
                     }
                 }
+            }
+        }
+    }
+}
+
+/// What there is between two trains: how long, and where to go. Stands out when there's hardly any time, so that someone knows
+/// before they get off.
+private struct TripChangeText: View {
+    let leg: LiveTripPlan.Leg
+    let connection: LiveTripStatus.Connection
+    let backup: ActiveTrip.Backup?
+    private var text: String {
+        let station = self.leg.from.name
+        let time: String
+        if (self.leg.isConnector || self.connection.departs < self.connection.arrives) {
+            time = "change trains at \(station)"
+        } else if (self.connection.isTight) {
+            time = self.connection.minutes < 1 ? "less than a minute to change at \(station)" : "only \(self.connection.minutes) min to change at \(station)"
+        } else {
+            time = "wait for \(self.connection.minutes) min at \(station)"
+        }
+        return [time, self.connection.place].compactMap({ $0 }).joined(separator: ", ")
+    }
+    var body: some View {
+        VStack(spacing: 2) {
+            if (self.connection.isTight) {
+                (Text(Image(systemName: "exclamationmark.triangle.fill")).foregroundColor(.orange) + Text(" \(self.text)")).font(.subheadline.bold())
+                if let backup = self.backup, backup.trip == self.leg.trip {
+                    Text(backup.text).font(.subheadline)
+                }
+            } else {
+                Text(self.text).font(.subheadline)
+            }
+        }.multilineTextAlignment(.center).accessibilityElement(children: .combine)
+    }
+}
+
+extension ActiveTrip.Backup {
+    /// For example "next one at 8:37am, arrives 9:02am"
+    var text: String {
+        func short(_ date: Date) -> String {
+            return date.bayTime.lowercased().filter({ !$0.isWhitespace })
+        }
+        return "next one at \(short(self.departs)), arrives \(short(self.arrives))"
+    }
+}
+
+/// The card around a train's step, with its line's color down the side like in the trip's details.
+private struct TripStepCard: ViewModifier {
+    let color: Color
+    /// Whether the whole card has the line's color.
+    var isLit = false
+    /// Whether this is what to do now, which gets its line's color all the way around.
+    var isCurrent = false
+    func body(content: Content) -> some View {
+        content.padding(.leading, 20).padding([.vertical, .trailing]).card(self.isLit ? self.color : Color("CardBG"), line: self.isLit ? nil : self.color).overlay {
+            if (self.isCurrent) {
+                ArrivalShape.card.strokeBorder(self.color, lineWidth: 3)
+            }
+        }
+    }
+}
+
+/// A train that someone is done with.
+private struct TripDoneStep: View {
+    let leg: LiveTripPlan.Leg
+    let visits: [LiveTripPlan.Visit]
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "checkmark.circle").foregroundColor(Color(bartColor: self.leg.color)).accessibilityLabel("done")
+            Text("\(self.leg.from.name) to \(self.leg.to.name)").font(.subheadline).lineLimit(1)
+            Spacer()
+            TripTimeText(self.visits.last!.arrives, font: .subheadline)
+        }.padding(.horizontal, 4).opacity(0.6).accessibilityElement(children: .combine)
+    }
+}
+
+/// A train to change to later on. Its stops are there to look at, but don't take up space until then.
+private struct TripLaterStep: View {
+    let leg: LiveTripPlan.Leg
+    let visits: [LiveTripPlan.Visit]
+    @State var expanded = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 2) {
+                    TripTrainName(leg: self.leg)
+                    Text("\(self.leg.from.name) to \(self.leg.to.name)").font(.subheadline)
+                }
                 Spacer()
-            }
-            VStack(alignment: .leading) {
-                Text(status.phase == .arrived ? "Arrived" : "Arrives").font(.caption)
-                TripTimeText(status.finishes)
-            }
-        }.padding()
+                TripStopTime(visit: self.visits[0], time: self.visits[0].departs)
+            }.accessibilityElement(children: .combine)
+            DisclosureGroup(TripWords.ride(self.visits), isExpanded: self.$expanded) {
+                ForEach(1..<self.leg.stops.count, id: \.self) {index in
+                    let font: Font = index == self.leg.stops.count - 1 ? .headline : .subheadline
+                    HStack {
+                        Text(self.leg.stops[index].name).font(font).strikethrough(self.visits[index].isSkipped).lineLimit(1)
+                        Spacer()
+                        TripStopTime(visit: self.visits[index], time: self.visits[index].arrives, font: font)
+                    }.padding(.top, 8).accessibilityElement(children: .combine)
+                }
+            }.font(.subheadline)
+        }.modifier(TripStepCard(color: Color(bartColor: self.leg.color)))
     }
-    private func step(_ plan: LiveTripPlan, _ status: LiveTripStatus) -> String {
-        let leg = plan.legs[status.leg]
-        switch status.phase {
+}
+
+/// What to do now, and everything there is to say or ask about it.
+private struct TripCurrentStep: View {
+    let plan: LiveTripPlan
+    let status: LiveTripStatus
+    let visits: [LiveTripPlan.Visit]
+    let choose: () -> Void
+    @EnvironmentObject var appState: AppState
+    @ObservedObject var trip = ActiveTrip.shared
+    @State var expanded = false
+    
+    private var leg: LiveTripPlan.Leg {
+        return self.plan.legs[self.status.leg]
+    }
+    private var isRiding: Bool {
+        return self.status.phase == .riding
+    }
+    private var isNextStop: Bool {
+        return self.isRiding && self.status.stopsLeft <= 1
+    }
+    private var lineColor: Color {
+        return Color(bartColor: self.leg.color)
+    }
+    private var textColor: Color {
+        guard self.isNextStop else {
+            return Color("TextColor")
+        }
+        return ActiveTripCard.isLight(self.leg.color) ? .black : .white
+    }
+    /// Blue can't be read on most lines' colors.
+    private var buttonStyle: TripButtonStyle {
+        return self.isNextStop ? TripButtonStyle(color: self.textColor) : TripButtonStyle()
+    }
+    private var mainButtonStyle: TripButtonStyle {
+        return self.isNextStop ? TripButtonStyle(isProminent: true, color: self.textColor, prominentText: self.lineColor) : TripButtonStyle(isProminent: true)
+    }
+    
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            // Counts down even when nothing else changes
+            TimelineView(.periodic(from: .now, by: 5)) {context in
+                let now = Int(context.date.timeIntervalSince1970)
+                VStack(alignment: .leading, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(self.step).font(.title.weight(.heavy)).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+                        Text(self.detail(at: now)).font(.title3.bold()).fixedSize(horizontal: false, vertical: true)
+                        if let backup = self.trip.backup, !self.isRiding, backup.trip == self.leg.trip {
+                            Text(backup.text).font(.subheadline)
+                        }
+                    }
+                    self.question(at: now)
+                }
+            }
+            Button(action: self.choose) {
+                Label(self.isRiding ? "I'm on a different train" : "take a different train", systemImage: "arrow.left.arrow.right").font(.subheadline.bold()).foregroundColor(self.isNextStop ? self.textColor : .accentColor).frame(minHeight: 44).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            Rectangle().fill(self.textColor.opacity(0.15)).frame(height: 1).padding(.bottom, 10)
+            self.stops
+        }.frame(maxWidth: .infinity, alignment: .leading).foregroundColor(self.textColor).modifier(TripStepCard(color: self.lineColor, isLit: self.isNextStop, isCurrent: true))
+    }
+    private var step: String {
+        switch self.status.phase {
         case .waiting:
-            return "Take the \(leg.destination) train"
+            return "Take the \(self.leg.destination) train"
         case .changing:
-            return "Change to the \(leg.destination) train"
-        case .riding:
-            return status.stopsLeft <= 1 ? "Get off at the next stop" : "Get off at \(leg.to.name)"
-        case .arrived:
-            return "You're at \(plan.to.name)"
+            return "Change to the \(self.leg.destination) train"
+        case .riding, .arrived:
+            return self.isNextStop ? "Get off at the next stop" : "Get off at \(self.leg.to.name)"
         }
     }
-    private func detail(_ plan: LiveTripPlan, _ status: LiveTripStatus) -> String {
-        let leg = plan.legs[status.leg]
-        switch status.phase {
-        case .waiting, .changing:
-            var parts = [leg.from.name]
-            if let platform = status.platform {
-                parts.append("platform \(platform)")
-            }
-            if (status.late >= 60) {
-                parts.append("\(status.late / 60) min late")
-            }
-            return parts.joined(separator: ", ")
-        case .riding where status.stopsLeft <= 1:
-            return leg.to.name
-        case .riding:
-            return "Next stop \(status.nextStop ?? ""), \(status.stopsLeft) stops left"
-        case .arrived:
-            return "Your trip is over"
+    private func detail(at now: Int) -> String {
+        let minutes = (self.status.target - now) / 60
+        guard !self.isRiding else {
+            return "\(self.isNextStop ? self.leg.to.name : "\(self.status.stopsLeft) stops"), \(minutes < 1 ? "arriving now" : "\(minutes) min")"
         }
-    }
-    private func change(to leg: LiveTripPlan.Leg, departs: Int, since: Int) -> String {
-        guard !leg.isConnector else {
-            return "change trains at \(leg.from.name)"
+        var parts: [String] = []
+        if let place = self.status.connection?.place ?? self.status.platform.map({ "platform \($0)" }) {
+            parts.append(place)
         }
-        return departs - since < 60 ? "your train at \(leg.from.name) leaves now" : "wait for \((departs - since) / 60) min at \(leg.from.name)"
+        // Hundreds of minutes are harder to read than the time, which is right below this
+        if (minutes < 100) {
+            parts.append(minutes < 1 ? "leaves now" : "leaves in \(minutes) min")
+        }
+        if (self.status.late >= 60) {
+            parts.append("\(self.status.late / 60) min late")
+        }
+        return parts.joined(separator: ", ")
     }
     /// The one thing that needs an answer or to be read, if there is any.
     @ViewBuilder
-    private func prompt(_ plan: LiveTripPlan, _ status: LiveTripStatus) -> some View {
-        if let problem = status.problem {
-            TripPrompt(title: problem.explanation, color: .yellow) {
+    private func question(at now: Int) -> some View {
+        if let problem = self.status.problem {
+            TripPrompt(title: problem.explanation, color: self.isNextStop ? self.textColor : .yellow) {
                 Button("find another way") {
                     guard let from = self.trip.nextStation else {
                         return
                     }
+                    let to = self.plan.to.station
                     Task {
                         await self.trip.end()
-                        await self.appState.plan(from: from, to: plan.to.station)
+                        await self.appState.plan(from: from, to: to)
                     }
-                }.buttonStyle(TripButtonStyle(isProminent: true))
+                }.buttonStyle(self.mainButtonStyle)
             }
-        } else if (status.isUnsure == true) {
-            TripPrompt(title: "Did you get on?") {
+        } else if (self.status.isUnsure == true) {
+            TripPrompt(title: "Did you get on?", color: self.isNextStop ? self.textColor : Color("ArrivalBlue")) {
                 Button("missed it") {
                     Task {
                         await self.trip.answer(isOnTrain: false)
                     }
-                }.buttonStyle(TripButtonStyle())
+                }.buttonStyle(self.buttonStyle)
                 Button("yes") {
                     Task {
                         await self.trip.answer(isOnTrain: true)
                     }
-                }.buttonStyle(TripButtonStyle(isProminent: true))
+                }.buttonStyle(self.mainButtonStyle)
             }
-        } else if let better = self.trip.better, better.legs.indices.contains(status.leg) {
-            TripPrompt(title: "\(better.legs[status.leg].destination) train at \(Date(timeIntervalSince1970: TimeInterval(better.legs[status.leg].from.departs)).bayTime.filter({ $0.isNumber || $0 == ":" })) gets you to \(plan.to.name) \(self.trip.betterBy) minutes sooner") {
+        } else if let better = self.trip.better, better.legs.indices.contains(self.status.leg) {
+            TripPrompt(title: "\(better.legs[self.status.leg].destination) train at \(Date(timeIntervalSince1970: TimeInterval(better.legs[self.status.leg].from.departs)).bayTime.filter({ $0.isNumber || $0 == ":" })) gets you to \(self.plan.to.name) \(self.trip.betterBy) minutes sooner") {
                 Button("take it") {
                     self.trip.takeBetter()
-                }.buttonStyle(TripButtonStyle(isProminent: true))
+                }.buttonStyle(self.mainButtonStyle)
             }
+        } else if (self.status.isBoarding == true) {
+            // Nobody has to say this. It helps where the location can't tell
+            Button("I'm on") {
+                Task {
+                    await self.trip.answer(isOnTrain: true)
+                }
+            }.buttonStyle(self.mainButtonStyle).padding(.top, 10)
         }
+    }
+    
+    // MARK: Stops
+    
+    /// The stop the train is at, or gets to next.
+    private var current: Int? {
+        guard self.isRiding else {
+            return nil
+        }
+        return self.visits.indices.first(where: { !self.visits[$0].hasLeft && !self.visits[$0].isSkipped })
+    }
+    @ViewBuilder
+    private var stops: some View {
+        let between = 1..<(self.leg.stops.count - 1)
+        VStack(spacing: 8) {
+            self.row(0)
+            if (self.isRiding) {
+                ForEach(between, id: \.self) {index in
+                    self.row(index)
+                }
+            } else if (between.isEmpty) {
+                Text(TripWords.ride(self.visits)).font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                DisclosureGroup(TripWords.ride(self.visits), isExpanded: self.$expanded) {
+                    ForEach(between, id: \.self) {index in
+                        self.row(index).padding(.top, 6)
+                    }
+                }.font(.subheadline)
+            }
+            self.row(self.leg.stops.count - 1)
+        }
+    }
+    private func row(_ index: Int) -> some View {
+        let visit = self.visits[index]
+        let isEnd = index == 0 || index == self.leg.stops.count - 1
+        let isCurrent = index == self.current
+        let hasLeft = self.isRiding && visit.hasLeft
+        return HStack {
+            HStack(spacing: 4) {
+                if (self.isRiding) {
+                    Image(systemName: self.symbol(index, hasLeft: hasLeft, isCurrent: isCurrent)).font(.subheadline).foregroundColor(self.isNextStop ? self.textColor : self.lineColor).frame(width: 22, alignment: .leading).accessibilityHidden(true)
+                }
+                Text(self.leg.stops[index].name).font(isEnd || isCurrent ? .headline : .subheadline).strikethrough(visit.isSkipped).lineLimit(1)
+            }
+            Spacer()
+            TripStopTime(visit: visit, time: index == 0 ? visit.departs : visit.arrives, font: isEnd || isCurrent ? .headline : .subheadline)
+        }.opacity(hasLeft ? 0.5 : 1).accessibilityElement(children: .combine).accessibilityValue(hasLeft ? "passed" : isCurrent ? (index == 0 ? "current stop" : "next stop") : "")
+    }
+    /// The arrow is only for where to get off.
+    private func symbol(_ index: Int, hasLeft: Bool, isCurrent: Bool) -> String {
+        if (index == self.leg.stops.count - 1) {
+            return "arrow.forward.circle.fill"
+        }
+        return hasLeft ? "checkmark.circle" : isCurrent ? "circle.fill" : "circle"
+    }
+}
+
+/// Where a train goes, next to its line's color.
+private struct TripTrainName: View {
+    let leg: LiveTripPlan.Leg
+    var body: some View {
+        HStack(spacing: 0) {
+            Image(systemName: "arrow.forward.circle.fill").foregroundColor(Color(bartColor: self.leg.color)).symbolRenderingMode(self.leg.color == "FFFF33" ? .monochrome : .hierarchical).accessibilityHidden(true)
+            Text(self.leg.destination).font(.headline).lineLimit(1)
+        }
+    }
+}
+
+/// When a train is at a stop, and whether BART says so.
+private struct TripStopTime: View {
+    let visit: LiveTripPlan.Visit
+    let time: Int
+    var font: Font = .headline
+    var body: some View {
+        HStack {
+            if (self.visit.isLive && !self.visit.hasLeft) {
+                LiveBadge()
+            }
+            TripTimeText(self.time, font: self.font)
+        }
+    }
+}
+
+private enum TripWords {
+    /// For example "12 min, 3 stops"
+    static func ride(_ visits: [LiveTripPlan.Visit]) -> String {
+        let minutes = max(0, visits.last!.arrives - visits[0].departs) / 60
+        let stops = visits.dropFirst().filter({ !$0.isSkipped }).count
+        return "\(minutes) min, \(stops) \(stops == 1 ? "stop" : "stops")"
     }
 }
 
@@ -194,12 +423,13 @@ struct TripScreen: View {
 struct TripButtonStyle: ButtonStyle {
     var isProminent = false
     var color = Color("ArrivalBlue")
+    var prominentText = Color.white
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(.subheadline.bold()).lineLimit(1).fixedSize().foregroundColor(self.isProminent ? .white : self.color).padding(.horizontal, 14).padding(.vertical, 8).background(self.color.opacity(self.isProminent ? 1 : 0.15), in: Capsule()).opacity(configuration.isPressed ? 0.6 : 1)
+        configuration.label.font(.subheadline.bold()).lineLimit(1).fixedSize().foregroundColor(self.isProminent ? self.prominentText : self.color).padding(.horizontal, 14).padding(.vertical, 8).background(self.color.opacity(self.isProminent ? 1 : 0.15), in: Capsule()).opacity(configuration.isPressed ? 0.6 : 1)
     }
 }
 
-/// A line that asks or says something above the trip.
+/// A line that asks or says something about a step.
 private struct TripPrompt<Buttons: View>: View {
     let title: String
     var color = Color("ArrivalBlue")
@@ -209,19 +439,21 @@ private struct TripPrompt<Buttons: View>: View {
             Text(self.title).font(.subheadline.bold()).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
             self.buttons
-        }.padding(12).background(self.color.opacity(0.15)).cornerRadius(10).padding(.top, 10)
+        }.padding(12).background(self.color.opacity(0.15), in: ArrivalShape.inner).padding(.top, 10)
     }
 }
 
 /// A time such as "7:30am", also once it has passed.
 private struct TripTimeText: View {
     let time: String
-    init(_ time: Int) {
+    let font: Font
+    init(_ time: Int, font: Font = .headline) {
+        self.font = font
         self.time = Date(timeIntervalSince1970: TimeInterval(time)).bayTime
     }
     var body: some View {
         HStack(alignment: .lastTextBaseline, spacing: 0) {
-            Text(self.time.filter({ $0.isNumber || $0 == ":" })).font(.headline)
+            Text(self.time.filter({ $0.isNumber || $0 == ":" })).font(self.font)
             Text(self.time.filter(\.isLetter).lowercased()).font(.caption)
         }.accessibilityElement(children: .ignore).accessibilityLabel(self.time)
     }
@@ -310,71 +542,12 @@ private struct TripTrainChooser: View {
     }
 }
 
-/// One train, like `PlanRideStep`.
-private struct TripLegCard: View {
-    let leg: LiveTripPlan.Leg
-    let visits: [LiveTripPlan.Visit]
-    let isOver: Bool
-    @State var expanded = false
-    private var between: Range<Int> {
-        return 1..<(self.leg.stops.count - 1)
-    }
-    private var duration: String {
-        return "\(max(0, self.visits.last!.arrives - self.visits[0].departs) / 60) min"
-    }
-    var body: some View {
-        VStack {
-            HStack {
-                VStack(alignment: .leading) {
-                    HStack(spacing: 0) {
-                        Image(systemName: "arrow.forward.circle.fill").foregroundColor(Color(bartColor: self.leg.color)).symbolRenderingMode(self.leg.color == "FFFF33" ? .monochrome : .hierarchical).accessibilityHidden(true)
-                        Text(self.leg.destination).font(.headline).lineLimit(1)
-                    }
-                    Text(self.leg.from.name)
-                }
-                Spacer()
-                self.time(0)
-            }.opacity(self.hasLeft(0) ? 0.5 : 1).accessibilityElement(children: .combine)
-            if (self.between.isEmpty) {
-                Text(self.duration).font(.subheadline).frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 2)
-            } else {
-                DisclosureGroup("\(self.duration), \(self.between.count) \(self.between.count == 1 ? "stop" : "stops")", isExpanded: self.$expanded) {
-                    ForEach(self.between, id: \.self) {index in
-                        HStack {
-                            Text(self.leg.stops[index].name).font(.subheadline).strikethrough(self.visits[index].isSkipped).lineLimit(1)
-                            Spacer()
-                            self.time(index)
-                        }.padding(.top, 4).opacity(self.hasLeft(index) ? 0.5 : 1).accessibilityElement(children: .combine).accessibilityValue(self.hasLeft(index) ? "passed" : "")
-                    }
-                }.padding(.bottom).padding(.top, 2).font(.subheadline)
-            }
-            HStack {
-                Text(self.leg.to.name).font(.headline)
-                Spacer()
-                self.time(self.leg.stops.count - 1)
-            }.accessibilityElement(children: .combine)
-        }.padding(.leading, 20).padding([.vertical, .trailing]).background(Color("CardBG")).overlay(alignment: .leading) {
-            Rectangle().frame(width: 10).foregroundColor(Color(bartColor: self.leg.color))
-        }.overlay(RoundedRectangle(cornerRadius: 10).stroke(Color("CardBorder"), lineWidth: 3)).cornerRadius(10).opacity(self.isOver ? 0.5 : 1)
-    }
-    private func hasLeft(_ index: Int) -> Bool {
-        // The whole card is faded once it is over
-        return !self.isOver && self.visits[index].hasLeft
-    }
-    @ViewBuilder
-    private func time(_ index: Int) -> some View {
-        if (self.visits[index].isLive && !self.visits[index].hasLeft && !self.isOver) {
-            LiveBadge()
-        }
-        TripTimeText(index == 0 ? self.visits[index].departs : self.visits[index].arrives)
-    }
-}
-
-/// Something that just changed about the trip. Pops up over whatever is on screen.
+/// Something that just changed about the trip. Pops up over whatever is on screen, except for the next stop on the trip's own
+/// screen, where its step says so.
 struct TripMessage: View {
     @ObservedObject var trip = ActiveTrip.shared
     var body: some View {
-        if let message = self.trip.message {
+        if let message = self.trip.message, !(message.isNextStop && self.trip.isShowing) {
             Button(action: {
                 withAnimation {
                     self.trip.message = nil
@@ -388,7 +561,7 @@ struct TripMessage: View {
                     }.multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
                     Image(systemName: "xmark").font(.subheadline.bold()).opacity(0.5).accessibilityHidden(true)
-                }.foregroundColor(Color("TextColor")).padding(16).contentShape(RoundedRectangle(cornerRadius: 26)).modifier(Glass(shape: RoundedRectangle(cornerRadius: 26), isInteractive: true))
+                }.foregroundColor(Color("TextColor")).padding(16).contentShape(ArrivalShape.floating).modifier(Glass(shape: ArrivalShape.floating, isInteractive: true))
             }.buttonStyle(.plain).padding(.horizontal).accessibilityElement(children: .combine).accessibilityHint("Dismisses this").transition(.move(edge: .top).combined(with: .opacity))
         }
     }
@@ -399,13 +572,15 @@ struct ActiveTripCard: View {
     @ObservedObject var trip = ActiveTrip.shared
     var body: some View {
         if let plan = self.trip.plan, let status = self.trip.status, self.trip.isMinimized {
+            let isLit = status.phase == .riding && status.stopsLeft <= 1
+            let lineColor = Color(bartColor: status.color), onLine: Color = Self.isLight(status.color) ? .black : .white
             Button(action: {
                 withAnimation {
                     self.trip.isShowing = true
                 }
             }) {
                 HStack(spacing: 12) {
-                    Image(systemName: self.symbol(status)).font(.headline).foregroundColor(status.problem == nil && !Self.isLight(status.color) ? .white : .black).frame(width: 40, height: 40).background(status.problem == nil ? Color(bartColor: status.color) : .yellow, in: Circle()).accessibilityHidden(true)
+                    Image(systemName: self.symbol(status)).font(.headline).foregroundColor(isLit ? lineColor : status.problem == nil ? onLine : .black).frame(width: 40, height: 40).background(isLit ? onLine : status.problem == nil ? lineColor : .yellow, in: Circle()).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(self.title(status, plan: plan)).font(.headline)
                         Text(self.detail(status, plan: plan)).font(.subheadline).opacity(0.7)
@@ -421,12 +596,12 @@ struct ActiveTripCard: View {
                         }.fixedSize()
                     }
                     Image(systemName: "chevron.up").font(.subheadline.bold()).opacity(0.5).accessibilityHidden(true)
-                }.foregroundColor(Color("TextColor")).padding(.horizontal, 14).padding(.vertical, 12).contentShape(RoundedRectangle(cornerRadius: 26)).modifier(Glass(shape: RoundedRectangle(cornerRadius: 26), isInteractive: true))
+                }.foregroundColor(isLit ? onLine : Color("TextColor")).padding(.horizontal, 14).padding(.vertical, 12).contentShape(ArrivalShape.floating).background(isLit ? lineColor : .clear, in: ArrivalShape.floating).modifier(Glass(shape: ArrivalShape.floating, isInteractive: true))
             }.buttonStyle(.plain).padding(.horizontal).accessibilityElement(children: .combine).accessibilityHint("Shows your trip").transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }
     /// Whether black is easier to read on a line's color than white, such as on yellow.
-    private static func isLight(_ color: String?) -> Bool {
+    static func isLight(_ color: String?) -> Bool {
         guard let value = color.flatMap({ UInt32($0, radix: 16) }) else {
             return false
         }

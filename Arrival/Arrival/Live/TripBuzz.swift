@@ -6,7 +6,7 @@
 import ArrivalLive
 import AudioToolbox
 import Foundation
-import UserNotifications
+@preconcurrency import UserNotifications
 
 /// Gets someone's attention during a trip, for when a Live Activity can't.
 ///
@@ -16,6 +16,19 @@ import UserNotifications
 @MainActor
 enum TripBuzz {
     private static let center = UNUserNotificationCenter.current()
+    /// Setting and removing notifications can wait for iOS to answer, which must never hold up the app. One at a time, so that
+    /// they still happen in order.
+    private static let queue = DispatchQueue(label: "TripBuzz", qos: .userInitiated)
+    private static func add(_ request: UNNotificationRequest) {
+        self.queue.async {
+            UNUserNotificationCenter.current().add(request)
+        }
+    }
+    private static func remove(_ ids: [String]) {
+        self.queue.async {
+            UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ids)
+        }
+    }
     private static func id(_ leg: Int) -> String {
         return "trip-next-stop-\(leg)"
     }
@@ -33,7 +46,7 @@ enum TripBuzz {
         AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
     }
     static func notify(_ notice: LiveNotice) {
-        self.center.add(UNNotificationRequest(identifier: "trip", content: self.content(notice), trigger: nil))
+        self.add(UNNotificationRequest(identifier: "trip", content: self.content(notice), trigger: nil))
     }
     /// Sets a notification for every train's stop to get off at, going by what is known now. Replaces the ones before.
     /// - Parameter isFollowing: whether the app is there to say it. These then stay ahead of it, and only come if it stops.
@@ -50,7 +63,7 @@ enum TripBuzz {
             }
             guard let due = due, due > now + 1 else {
                 if (self.scheduled.removeValue(forKey: index) != nil) {
-                    self.center.removePendingNotificationRequests(withIdentifiers: [self.id(index)])
+                    self.remove([self.id(index)])
                 }
                 continue
             }
@@ -59,13 +72,13 @@ enum TripBuzz {
                 continue
             }
             self.scheduled[index] = (due, plan.legs[index].to.station)
-            self.center.add(UNNotificationRequest(identifier: self.id(index), content: self.content(plan.nextStopNotice(leg: index)), trigger: UNTimeIntervalNotificationTrigger(timeInterval: TimeInterval(due - now), repeats: false)))
+            self.add(UNNotificationRequest(identifier: self.id(index), content: self.content(plan.nextStopNotice(leg: index, connection: plan.connection(after: index, trains: trains, at: now))), trigger: UNTimeIntervalNotificationTrigger(timeInterval: TimeInterval(due - now), repeats: false)))
         }
     }
     private static var scheduled: [Int: (due: Int, station: String)] = [:]
     static func cancel() {
         self.scheduled = [:]
-        self.center.removePendingNotificationRequests(withIdentifiers: (0..<8).map(self.id))
+        self.remove((0..<8).map(self.id))
     }
     private static func content(_ notice: LiveNotice) -> UNNotificationContent {
         let content = UNMutableNotificationContent()

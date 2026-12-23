@@ -35,6 +35,14 @@ final class ActiveTrip: ObservableObject {
     @Published private(set) var better: LiveTripPlan? = nil
     /// How many minutes sooner that is.
     private(set) var betterBy = 0
+    /// The next way there, for if someone doesn't get on a train.
+    struct Backup: Equatable {
+        /// The train that would be missed.
+        let trip: String
+        let departs: Date
+        let arrives: Date
+    }
+    @Published private(set) var backup: Backup? = nil
     /// What BART has said about each train. Kept, because BART stops mentioning a stop once the train has left it.
     private(set) var trains: [LiveTrain?] = []
     
@@ -45,6 +53,8 @@ final class ActiveTrip: ObservableObject {
     private var lastFetch = Date.distantPast
     private var lastSearch = Date.distantPast
     private var lastBetterSearch = Date.distantPast
+    private var lastBackupSearch = Date.distantPast
+    private var lastLoggedSpot = Date.distantPast
     /// Someone who picked a train themselves doesn't need to hear about others.
     private var hasChosen = false
     /// The trains whose next stop is the one to get off at, and that has been said.
@@ -82,6 +92,7 @@ final class ActiveTrip: ObservableObject {
             return false
         }
         self.reset()
+        TripLog.add("START \(Self.describe(plan)), location \(TripLocator.isOn ? "on" : "off")")
         self.trains = ArrivalDataManager.shared.liveTrains(for: plan)
         let status = plan.status(trains: self.trains, at: Self.now)
         withAnimation {
@@ -100,6 +111,7 @@ final class ActiveTrip: ObservableObject {
         return true
     }
     func end() async {
+        TripLog.add("END")
         self.stop()
         self.forget()
         withAnimation {
@@ -114,6 +126,7 @@ final class ActiveTrip: ObservableObject {
     private func reset() {
         self.message = nil
         self.better = nil
+        self.backup = nil
         self.hasChosen = false
         self.announced = []
         self.followed = nil
@@ -121,6 +134,11 @@ final class ActiveTrip: ObservableObject {
         self.waitingNotice = nil
         self.lastSearch = .distantPast
         self.lastBetterSearch = .distantPast
+        self.lastBackupSearch = .distantPast
+    }
+    /// For the log, such as "ROCK 8:19:00 > MCAR 8:22:00 (SFO Airport 1847)".
+    private static func describe(_ plan: LiveTripPlan) -> String {
+        return plan.legs.map({ "\($0.from.station) \(TripLog.time($0.from.departs)) > \($0.to.station) \(TripLog.time($0.to.arrives)) (\($0.destination) \($0.trip)\($0.isBoarded == true ? ", on it" : ""))" }).joined(separator: ", then ")
     }
     
     // MARK: Following along
@@ -136,6 +154,7 @@ final class ActiveTrip: ObservableObject {
             return
         }
         self.locator.start()
+        TripLog.add("opened, following location \(self.locator.isRunning)")
         Task {
             await TripBuzz.checkPermission()
         }
@@ -151,6 +170,9 @@ final class ActiveTrip: ObservableObject {
     /// Call when the app goes away. It keeps going if it can follow the location.
     func close() {
         self.isOpen = false
+        if (self.plan != nil) {
+            TripLog.add("closed, following location \(self.locator.isRunning), notifications \(TripBuzz.isAllowed)")
+        }
         self.setNotifications()
         if (!self.locator.isRunning) {
             self.timer?.invalidate()
@@ -186,7 +208,7 @@ final class ActiveTrip: ObservableObject {
         self.isRefreshing = true
         defer { self.isRefreshing = false }
         // The home screen only does this every half a minute, and not when the app isn't open
-        if (self.lastFetch.timeIntervalSinceNow < -15) {
+        if (self.lastFetch.timeIntervalSinceNow < -self.fetchInterval) {
             self.lastFetch = .now
             Task {
                 await ArrivalDataManager.shared.updateRealtime()
@@ -199,11 +221,21 @@ final class ActiveTrip: ObservableObject {
         await self.followLocation()
         await self.fixProblem()
         await self.findBetter()
+        await self.findBackup()
         LiveUpdates.shared.setAlertedByApp(self.isAlerting)
         LiveUpdates.shared.sendTrip()
         if (!self.isOpen) {
             self.setNotifications()
         }
+    }
+    /// How many seconds to go between asking BART. Every time wakes up the phone's radio, so it's less often while nobody is
+    /// looking and nothing happens for a while.
+    private var fetchInterval: TimeInterval {
+        guard !self.isOpen, let status = self.status, status.problem == nil, status.isUnsure != true, status.target - Self.now > 10 * 60 else {
+            return 15
+        }
+        // Predictions count as out of date after 75 seconds, and are a little old when they come in
+        return 45
     }
     /// Goes by the latest predictions, and tells someone what changed.
     private func updateStatus() {
@@ -227,6 +259,10 @@ final class ActiveTrip: ObservableObject {
             self.save()
         }
         if (status != old) {
+            if (status.change(from: old) != .none) {
+                let age = trains[status.leg]?.asOf.map({ "\(Self.now - $0) s old" }) ?? "unknown"
+                TripLog.add("\(status.phase) train \(status.leg + 1), leaves \(TripLog.time(status.departs)), arrives \(TripLog.time(status.arrives)), next \(status.nextStop ?? "-"), \(status.stopsLeft) left\(status.isUnsure == true ? ", unsure" : "")\(status.problem.map({ ", \($0)" }) ?? ""), \(status.isLive ? "live" : "not live"), predictions \(age)")
+            }
             withAnimation {
                 self.status = status
             }
@@ -267,6 +303,7 @@ final class ActiveTrip: ObservableObject {
         return self.locator.isRunning && TripBuzz.isAllowed
     }
     private func tell(_ notice: LiveNotice) {
+        TripLog.add("SAY \(notice.title) (\(self.isOpen ? "app open" : self.isAlerting ? "in the background" : "left to the server"))")
         guard !self.isOpen else {
             TripBuzz.vibrate()
             withAnimation {
@@ -313,6 +350,7 @@ final class ActiveTrip: ObservableObject {
         guard let old = self.plan else {
             return
         }
+        TripLog.add("CHANGE \(notice?.title ?? "by hand"): \(Self.describe(plan))")
         let known = Dictionary(zip(old.legs, self.trains).map({ ($0.trip + $0.day + $0.from.station, $1) }), uniquingKeysWith: { first, _ in first })
         self.trains = zip(plan.legs, ArrivalDataManager.shared.liveTrains(for: plan)).map({leg, latest in
             guard let before = known[leg.trip + leg.day + leg.from.station] ?? nil else {
@@ -325,12 +363,14 @@ final class ActiveTrip: ObservableObject {
             self.plan = plan
             self.status = status
             self.better = nil
+            self.backup = nil
             if (notice != nil || plan.legs.map(\.trip) != old.legs.map(\.trip)) {
                 self.message = notice
             }
         }
         self.waitingNotice = nil
         self.lastBetterSearch = .now
+        self.lastBackupSearch = .distantPast
         self.save()
         LiveUpdates.shared.changeTrip(plan)
         if let notice = notice, self.isOpen {
@@ -353,6 +393,11 @@ final class ActiveTrip: ObservableObject {
         guard let plan = self.plan, let status = self.status, status.phase != .arrived, let spot = self.locator.spot else {
             return
         }
+        if (self.lastLoggedSpot.timeIntervalSinceNow < -30) {
+            self.lastLoggedSpot = .now
+            let closest = ArrivalDataManager.shared.places.map({ ($0.key, $0.value.distance(to: spot.place)) }).min(by: { $0.1 < $1.1 })
+            TripLog.add("location within \(Int(spot.accuracy)) m, \(Self.now - spot.time) s old, \(closest.map({ "\(Int($0.1)) m from \($0.0)" }) ?? "")")
+        }
         let leg = plan.legs[status.leg]
         guard leg.isBoarded != true, !leg.isConnector else {
             return
@@ -368,7 +413,11 @@ final class ActiveTrip: ObservableObject {
         let isPlanned = {(run: LiveRun) in run.leg.trip == leg.trip && run.leg.day == leg.day }
         // What was saved about the planned train goes back further
         let planned = LiveRun(leg: runs.first(where: isPlanned)?.leg ?? leg, train: self.trains[status.leg])
-        switch self.follower.look(spot, planned: planned, others: runs.filter({ !isPlanned($0) }), places: ArrivalDataManager.shared.places, at: Self.now) {
+        let finding = self.follower.look(spot, planned: planned, others: runs.filter({ !isPlanned($0) }), places: ArrivalDataManager.shared.places, at: Self.now)
+        if let finding = finding {
+            TripLog.add("FOUND \(finding), within \(Int(spot.accuracy)) m")
+        }
+        switch finding {
         case .boarded:
             self.change(to: plan.boarding(status.leg))
         case .missed where self.lastSearch.timeIntervalSinceNow < -20:
@@ -404,6 +453,7 @@ final class ActiveTrip: ObservableObject {
         guard let plan = self.plan, let status = self.status, status.phase != .arrived else {
             return
         }
+        TripLog.add("ANSWER \(isOnTrain ? "on the train" : "missed it")")
         if (isOnTrain) {
             self.change(to: plan.boarding(status.leg))
             await LiveUpdates.shared.finishSending()
@@ -514,6 +564,33 @@ final class ActiveTrip: ObservableObject {
             }
         }
     }
+    /// Looks up what a miss would cost: for the train someone waits for, or the one they change to next.
+    private func findBackup() async {
+        guard self.isOpen, let plan = self.plan, let status = self.status, status.problem == nil else {
+            self.backup = nil
+            return
+        }
+        let index = status.phase == .riding ? status.leg + 1 : status.leg
+        guard plan.legs.indices.contains(index), !plan.legs[index].isConnector else {
+            self.backup = nil
+            return
+        }
+        let trip = plan.legs[index].trip
+        guard self.lastBackupSearch.timeIntervalSinceNow < -30 || (self.backup != nil && self.backup?.trip != trip) else {
+            return
+        }
+        self.lastBackupSearch = .now
+        let found = await ArrivalDataManager.shared.backup(for: plan, leg: index, departs: Date(timeIntervalSince1970: TimeInterval(self.visits(leg: index)[0].departs)))
+        guard self.isStill(plan) else {
+            return
+        }
+        let backup = found.map({ Backup(trip: trip, departs: $0.departs, arrives: $0.arrives) })
+        if (self.backup != backup) {
+            withAnimation {
+                self.backup = backup
+            }
+        }
+    }
     func takeBetter() {
         if let better = self.better {
             self.change(to: better)
@@ -525,6 +602,24 @@ final class ActiveTrip: ObservableObject {
     /// When a train is expected at each of its stops.
     func visits(leg: Int) -> [LiveTripPlan.Visit] {
         return self.plan?.visits(leg: leg, train: self.trains.indices.contains(leg) ? self.trains[leg] : nil, at: Self.now) ?? []
+    }
+    /// Getting from one train to the next, after train number `leg`.
+    func connection(after leg: Int) -> LiveTripStatus.Connection? {
+        return self.plan?.connection(after: leg, trains: self.trains, at: Self.now)
+    }
+    /// How far along the trip is, for when the app may not have been open for a while. Nil without a trip.
+    func latest() async -> (plan: LiveTripPlan, status: LiveTripStatus)? {
+        guard self.plan != nil else {
+            return nil
+        }
+        try? await ArrivalDataManager.shared.prepare()
+        await ArrivalDataManager.shared.loadData()
+        await ArrivalDataManager.shared.prepareRealtime()
+        self.updateStatus()
+        guard let plan = self.plan, let status = self.status else {
+            return nil
+        }
+        return (plan, status)
     }
     /// Where to look for another way from, if this trip doesn't work out: where someone is, or gets off next.
     var nextStation: String? {

@@ -14,7 +14,7 @@ struct TripAnswer: LiveActivityIntent {
     static var title: LocalizedStringResource = "Answer Whether You're on the Train"
     static var isDiscoverable = false
     
-    @Parameter(title: "On the train") var isOnTrain: Bool
+    @Parameter(title: "On the train", description: "Whether you got on the train.") var isOnTrain: Bool
     
     init() {}
     init(isOnTrain: Bool) {

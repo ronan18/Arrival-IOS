@@ -6,8 +6,20 @@
 import Foundation
 import CoreLocation
 import ArrivalGTFS
+import ArrivalLive
 
 // Answers questions outside the app's own screens, such as ones asked with Siri.
+
+/// What people call BART's lines. Its schedule names them "Yellow-S" and so on.
+public enum BARTLine: String, CaseIterable, Sendable {
+    case yellow, orange, green, red, blue, beige
+    public init?(_ route: Route) {
+        guard let name = route.routeShortName?.lowercased(), let line = Self.allCases.first(where: { name.hasPrefix($0.rawValue) }) else {
+            return nil
+        }
+        self = line
+    }
+}
 
 /// A train leaving a station.
 public struct Departure: Identifiable, Sendable {
@@ -20,6 +32,8 @@ public struct Departure: Identifiable, Sendable {
     public let time: Date
     /// Whether BART is predicting it right now, rather than it only being in the schedule.
     public let isLive: Bool
+    /// Nil for a bus bridge.
+    public var line: BARTLine? = nil
 }
 
 /// A way to get from one station to another.
@@ -86,10 +100,11 @@ public extension ArrivalDataManager {
     /// The next trains at a station.
     /// - Parameter toward: only trains that also stop here afterwards.
     /// - Parameter direction: only trains in this direction.
-    func departures(from station: Stop, toward: Stop? = nil, direction: TrainDirection? = nil, at date: Date = .now) async -> [Departure] {
+    /// - Parameter line: only trains on this line.
+    func departures(from station: Stop, toward: Stop? = nil, direction: TrainDirection? = nil, line: BARTLine? = nil, at date: Date = .now) async -> [Departure] {
         var departures: [Departure] = []
         for arrival in await self.trains(from: station, at: date) {
-            guard case .train(let train) = arrival.type, direction == nil || train.trainDirection == direction else {
+            guard case .train(let train) = arrival.type, direction == nil || train.trainDirection == direction, line == nil || BARTLine(train.route) == line else {
                 continue
             }
             if let toward = toward {
@@ -104,7 +119,7 @@ public extension ArrivalDataManager {
     }
     private func departure(of train: Train) -> Departure {
         let day = train.stopTime.serviceDay ?? .now
-        return Departure(id: Self.departureId(train.stopTime.id, on: day), stationId: train.stopTime.stopId, destination: train.direction, routeColor: train.route.routeColor, time: Date(bartTime: train.stopTime.departureTime, on: day) + (train.stopTime.departureDelay ?? 0), isLive: train.stopTime.departureDelay != nil && self.isRealtimeLive)
+        return Departure(id: Self.departureId(train.stopTime.id, on: day), stationId: train.stopTime.stopId, destination: train.direction, routeColor: train.route.routeColor, time: Date(bartTime: train.stopTime.departureTime, on: day) + (train.stopTime.departureDelay ?? 0), isLive: train.stopTime.departureDelay != nil && self.isRealtimeLive, line: BARTLine(train.route))
     }
     
     static func departureId(_ stopTimeId: String, on day: Date) -> String {
@@ -122,7 +137,7 @@ public extension ArrivalDataManager {
             return nil
         }
         let delay = self.delay(of: stopTimeId, on: day)
-        return Departure(id: id, stationId: stopTime.stopId, destination: trip.destination, routeColor: route.routeColor, time: Date(bartTime: stopTime.departureTime, on: day) + (delay?.departure ?? 0), isLive: delay != nil && self.isRealtimeLive)
+        return Departure(id: id, stationId: stopTime.stopId, destination: trip.destination, routeColor: route.routeColor, time: Date(bartTime: stopTime.departureTime, on: day) + (delay?.departure ?? 0), isLive: delay != nil && self.isRealtimeLive, line: BARTLine(route))
     }
     /// When a train gets to a station, or nil if it doesn't stop there after the station it was found at.
     func arrival(ofDeparture id: String, at station: Stop) async -> Date? {
@@ -168,19 +183,22 @@ private final class FirstOnly: @unchecked Sendable {
 
 /// Puts answers into words, short enough to listen to.
 public enum SpokenAnswer {
-    public static func departures(_ departures: [Departure], from station: String, toward: String? = nil, now: Date = .now) -> String {
+    /// - Parameter direction: what was asked for, along with the line. Said again, so that it's clear what this is about.
+    public static func departures(_ departures: [Departure], from station: String, toward: String? = nil, direction: TrainDirection? = nil, line: BARTLine? = nil, now: Date = .now) -> String {
         let next = departures.prefix(3)
+        // For example "southbound yellow line train"
+        let train = [direction.map({ $0 == .north ? "northbound" : "southbound" }), line.map({ "\($0.rawValue) line" }), "train"].compactMap({ $0 }).joined(separator: " ")
         guard let first = next.first else {
-            return toward.map({ "There are no direct trains from \(station) to \($0) coming up." }) ?? "There are no trains from \(station) coming up."
+            return toward.map({ "There are no direct \(train)s from \(station) to \($0) coming up." }) ?? "There are no \(train)s from \(station) coming up."
         }
         var answer: String
         if let toward = toward {
-            answer = "The next train from \(station) to \(toward) leaves \(Self.when(first.time, now: now))"
+            answer = "The next \(train) from \(station) to \(toward) leaves \(Self.when(first.time, now: now))"
             if (next.count > 1) {
                 answer += ", then \(Self.list(next.dropFirst().map({ Self.when($0.time, now: now) })))"
             }
         } else {
-            answer = "The next train from \(station) is to \(first.destination), leaving \(Self.when(first.time, now: now))"
+            answer = "The next \(train) from \(station) is to \(first.destination), leaving \(Self.when(first.time, now: now))"
             if (next.count > 1) {
                 answer += ". After that, \(Self.list(next.dropFirst().map({ "\($0.destination) \(Self.when($0.time, now: now))" })))"
             }
@@ -201,6 +219,38 @@ public enum SpokenAnswer {
             answer += " Change trains at \(Self.list(journey.changes))."
         }
         return answer
+    }
+    /// How a trip that someone is on is going: what to do next, and when they get there.
+    public static func trip(_ plan: LiveTripPlan, _ status: LiveTripStatus, now: Date = .now) -> String {
+        func date(_ time: Int) -> Date {
+            return Date(timeIntervalSince1970: TimeInterval(time))
+        }
+        let leg = plan.legs[status.leg]
+        guard status.phase != .arrived else {
+            return "You're at \(plan.to.name)."
+        }
+        var answer: String
+        switch status.problem {
+        case .canceled:
+            answer = "A train on your trip was canceled. "
+        case .skipped:
+            answer = "A train on your trip is skipping a stop you need. "
+        case .missed:
+            answer = "You may miss your next train. "
+        case nil:
+            answer = ""
+        }
+        if (status.phase == .riding) {
+            let change = status.connection.map({ " and change to the \($0.destination) train\($0.isSamePlatform == true ? " on the same platform" : $0.platform.map({ " on platform \($0)" }) ?? "")" }) ?? ""
+            if (status.stopsLeft <= 1) {
+                answer += "Your next stop is \(leg.to.name). Get off there\(change)."
+            } else {
+                answer += "Your next stop is \(status.nextStop ?? leg.to.name). Get off at \(leg.to.name) in \(status.stopsLeft) stops\(change)."
+            }
+        } else {
+            answer += "\(status.phase == .changing ? "Change to" : "Take") the \(leg.destination) train at \(leg.from.name)\(status.platform.map({ ", platform \($0)" }) ?? ""), leaving \(Self.when(date(status.departs), now: now))."
+        }
+        return answer + " You get to \(plan.to.name) \(Self.time(date(status.finishes), now: now))."
     }
     public static func arrival(_ date: Date?, of destination: String, at station: String, now: Date = .now) -> String {
         guard let date = date else {

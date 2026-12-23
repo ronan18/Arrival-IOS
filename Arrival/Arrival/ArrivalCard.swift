@@ -9,6 +9,27 @@ import SwiftUI
 import ArrivalCore
 import ArrivalGTFS
 
+/// The rounding of everything that isn't a system control, in one place so that it all matches.
+enum ArrivalShape {
+    /// For cards. Most are only two lines high, so they are less round than a notification to look the same.
+    static let card = RoundedRectangle(cornerRadius: 18, style: .continuous)
+    /// For what floats over the rest, like a notification does.
+    static let floating = RoundedRectangle(cornerRadius: 24, style: .continuous)
+    /// For something inside of a card, so that its corners follow the card's.
+    static let inner = RoundedRectangle(cornerRadius: 12, style: .continuous)
+}
+extension View {
+    /// Puts this on a card.
+    /// - Parameter line: the color down its side, for a train. The card's corners round it off.
+    func card(_ background: Color = Color("CardBG"), line: Color? = nil) -> some View {
+        self.background(background).overlay(alignment: .leading) {
+            if let line = line {
+                Rectangle().fill(line).frame(width: 10)
+            }
+        }.clipShape(ArrivalShape.card).overlay(ArrivalShape.card.strokeBorder(Color("CardBorder"), lineWidth: 1.5))
+    }
+}
+
 struct ArrivalCard: View {
     @EnvironmentObject var appState: AppState
     let arrival: Arrival
@@ -33,9 +54,7 @@ struct ArrivalCard: View {
                     ArrivalPlan(trip: trip).environmentObject(appState)
                 }
             }.padding(.leading, 20).padding([.vertical,.trailing]).foregroundColor(Color("TextColor"))
-        }.cornerRadius(10).background(Color("CardBG")).overlay(HStack{Rectangle().frame(width: 10).foregroundColor(self.redacted ? Color.gray :color); Spacer()}).overlay(
-            RoundedRectangle(cornerRadius: CGFloat(10.0)).stroke(Color("CardBorder"), lineWidth:3)
-        ).cornerRadius(10.0)
+        }.card(line: self.redacted ? Color.gray : color)
      
     }
 }

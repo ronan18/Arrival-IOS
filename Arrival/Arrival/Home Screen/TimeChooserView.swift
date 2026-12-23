@@ -156,10 +156,8 @@ struct TripTimeOption: View {
     }
     var body: some View {
         Button(action: {choose(self.tripTime)}) {
-            TimeDisplayText(self.tripTime.time, mode: self.tripTime.type == .arrive ? .etd : .timeTill).foregroundColor(Color("TextColor")).frame(width: size, height: 20).padding().contentShape(Rectangle())
-        }.cornerRadius(10).overlay(
-            RoundedRectangle(cornerRadius: CGFloat(10.0)).stroke(Color("CardBorder"), lineWidth:3)
-        ).cornerRadius(10.0)
+            TimeDisplayText(self.tripTime.time, mode: self.tripTime.type == .arrive ? .etd : .timeTill).foregroundColor(Color("TextColor")).frame(width: size, height: 20).padding().background(Color("CardBG"), in: Capsule()).overlay(Capsule().strokeBorder(Color("CardBorder"), lineWidth: 1.5)).contentShape(Capsule())
+        }.buttonStyle(.plain)
     }
 }
 
@@ -173,6 +171,6 @@ struct LargeButton: View {
     var body: some View {
         Button(action: action) {
             Text(self.text).frame(maxWidth: 400).font(.headline)
-        }.tint(.accentColor).buttonStyle(.borderedProminent).controlSize(.large)
+        }.tint(.accentColor).buttonStyle(.borderedProminent).controlSize(.large).buttonBorderShape(.capsule)
     }
 }

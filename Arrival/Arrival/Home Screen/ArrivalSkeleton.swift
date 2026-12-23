@@ -20,9 +20,7 @@ struct ArrivalSkeletons: View {
                     if (self.isTrip) {
                         self.column("arrives", "10min", alignment: .trailing)
                     }
-                }.redacted(reason: .placeholder).padding(.leading, 20).padding([.vertical,.trailing]).foregroundColor(Color("TextColor")).background(Color("CardBG")).overlay(HStack{Rectangle().frame(width: 10).foregroundColor(.gray.opacity(0.5)); Spacer()}).overlay(
-                    RoundedRectangle(cornerRadius: CGFloat(10.0)).stroke(Color("CardBorder"), lineWidth:3)
-                ).cornerRadius(10.0)
+                }.redacted(reason: .placeholder).padding(.leading, 20).padding([.vertical,.trailing]).foregroundColor(Color("TextColor")).card(line: .gray.opacity(0.5))
             }
         }.padding(.vertical, 2).accessibilityElement(children: .ignore).accessibilityLabel(self.isTrip ? "Loading trips" : "Loading trains")
     }

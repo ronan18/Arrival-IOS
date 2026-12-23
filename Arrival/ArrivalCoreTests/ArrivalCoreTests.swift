@@ -282,6 +282,30 @@ final class ArrivalCoreTests: XCTestCase {
         XCTAssertEqual(SpokenAnswer.departures([train("Antioch", 17 * 60)], from: "Rockridge", now: now),
                        "The next train from Rockridge is to Antioch, leaving on Thursday at 5:00 AM.")
         XCTAssertEqual(SpokenAnswer.departures([], from: "Rockridge", toward: "Fremont", now: now), "There are no direct trains from Rockridge to Fremont coming up.")
+        XCTAssertEqual(SpokenAnswer.departures([train("SFO Airport", 1.5), train("Millbrae", 9)], from: "Balboa Park", direction: .south, line: .yellow, now: now),
+                       "The next southbound yellow line train from Balboa Park is to SFO Airport, leaving in 1 minute. After that, Millbrae in 9 minutes.")
+        XCTAssertEqual(SpokenAnswer.departures([], from: "Rockridge", line: .red, now: now), "There are no red line trains from Rockridge coming up.")
+    }
+
+    func testSpokenTrips() throws {
+        let noon = 1_798_056_000
+        func stop(_ name: String, _ minutes: Int, _ sequence: Int, _ platform: String) -> LiveTripPlan.Stop {
+            .init(station: name, name: name, sequence: sequence, arrives: noon + minutes * 60 - 20, departs: noon + minutes * 60, platform: platform)
+        }
+        let plan = try XCTUnwrap(LiveTripPlan(legs: [
+            .init(trip: "1", day: "20261223", destination: "SFO Airport", color: "FFFF33", stops: [stop("Rockridge", 3, 0, "2"), stop("MacArthur", 7, 1, "2"), stop("19th Street", 10, 2, "2")]),
+            .init(trip: "2", day: "20261223", destination: "Berryessa", color: "FF9933", stops: [stop("19th Street", 14, 0, "2"), stop("Fruitvale", 22, 1, "1")]),
+        ]))
+        func say(_ minutes: Double) -> String {
+            let now = noon + Int(minutes * 60)
+            return SpokenAnswer.trip(plan, plan.status(trains: [], at: now), now: Date(timeIntervalSince1970: TimeInterval(now)))
+        }
+        XCTAssertEqual(say(0), "Take the SFO Airport train at Rockridge, platform 2, leaving in 3 minutes. You get to Fruitvale at 12:21 PM.")
+        XCTAssertEqual(say(4), "Your next stop is MacArthur. Get off at 19th Street in 2 stops and change to the Berryessa train on the same platform. You get to Fruitvale at 12:21 PM.")
+        XCTAssertEqual(say(8), "Your next stop is 19th Street. Get off there and change to the Berryessa train on the same platform. You get to Fruitvale at 12:21 PM.")
+        XCTAssertEqual(say(12), "Change to the Berryessa train at 19th Street, platform 2, leaving in 2 minutes. You get to Fruitvale at 12:21 PM.")
+        XCTAssertEqual(say(15), "Your next stop is Fruitvale. Get off there. You get to Fruitvale at 12:21 PM.")
+        XCTAssertEqual(say(30), "You're at Fruitvale.")
     }
 
     func testAnswersFromTheSchedule() async throws {
@@ -302,6 +326,12 @@ final class ArrivalCoreTests: XCTestCase {
         let north = await manager.departures(from: rockridge, direction: .north, at: noon)
         XCTAssertTrue(Set(toward.map(\.id)).isSubset(of: Set(north.map(\.id))))
         XCTAssertLessThan(north.count, all.count)
+        let balboa = try XCTUnwrap(manager.stations.byStopID("BALB"))
+        let yellow = await manager.departures(from: balboa, direction: .south, line: .yellow, at: noon), south = await manager.departures(from: balboa, direction: .south, at: noon)
+        XCTAssertFalse(yellow.isEmpty)
+        XCTAssertLessThan(yellow.count, south.count)
+        XCTAssertTrue(yellow.allSatisfy { $0.line == .yellow && $0.routeColor == "FFFF33" })
+        XCTAssertTrue(south.allSatisfy { $0.line != nil })
         let direct = await manager.departures(from: rockridge, toward: fruitvale, at: noon)
         XCTAssertTrue(direct.isEmpty)
         // Found again by id, as Siri does
@@ -440,6 +470,13 @@ final class ArrivalCoreTests: XCTestCase {
         XCTAssertGreaterThan(after.from.departs, plan.from.departs)
         XCTAssertEqual([after.from.station, after.to.station], ["ROCK", "FTVL"])
 
+        // What a miss would cost
+        let departs = Date(timeIntervalSince1970: TimeInterval(plan.from.departs))
+        let backup = await manager.backup(for: plan, leg: 0, departs: departs), later = try XCTUnwrap(backup)
+        XCTAssertGreaterThan(later.departs, departs)
+        XCTAssertGreaterThan(later.arrives, later.departs)
+        XCTAssertGreaterThanOrEqual(Int(later.arrives.timeIntervalSince1970), plan.to.arrives)
+
         // Every train at the station gets there somehow, even the ones going the other way
         let runs = await manager.liveRuns(from: "ROCK")
         XCTAssertFalse(runs.isEmpty)
@@ -465,9 +502,9 @@ final class ArrivalCoreTests: XCTestCase {
             let other = await manager.replan(plan, from: 0, aboard: plan.legs[0].trip, day: plan.legs[0].day, next: next)
             XCTAssertEqual(other?.legs[0].trip, plan.legs[0].trip)
             XCTAssertEqual(other?.to.station, "FTVL")
-            let later = await manager.replan(plan, waitingFor: 1, missed: plan.legs[1].trip)
-            XCTAssertEqual(later?.legs[0], plan.legs[0])
-            XCTAssertNotEqual(later?.legs[1].trip, plan.legs[1].trip)
+            let another = await manager.replan(plan, waitingFor: 1, missed: plan.legs[1].trip)
+            XCTAssertEqual(another?.legs[0], plan.legs[0])
+            XCTAssertNotEqual(another?.legs[1].trip, plan.legs[1].trip)
         }
         // To choose from: every train that goes the right way, and when it gets there
         let begun = Date.now

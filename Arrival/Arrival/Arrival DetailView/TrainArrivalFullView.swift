@@ -140,9 +140,7 @@ struct TrainViewHeader: View {
                                             LiveBadge()
                                         }
                                         
-                                    }.padding(.vertical, 5).padding(.horizontal, 10).frame(width: 85).cornerRadius(10).background(dispTrain.stopTime.id == self.selected?.id ? Color(bartColor: self.train.route.routeColor) : Color("CardBG")).overlay(
-                                        RoundedRectangle(cornerRadius: CGFloat(10.0)).stroke(Color(bartColor: self.train.route.routeColor), lineWidth:3)
-                                    ).cornerRadius(10.0)
+                                    }.padding(.vertical, 5).padding(.horizontal, 10).frame(width: 85).background(dispTrain.stopTime.id == self.selected?.id ? Color(bartColor: self.train.route.routeColor) : Color("CardBG"), in: Capsule()).overlay(Capsule().strokeBorder(Color(bartColor: self.train.route.routeColor), lineWidth: 1.5)).contentShape(Capsule())
                                 }.foregroundColor(dispTrain.stopTime.id == self.selected?.id ? .black : Color("TextColor"))
                                 
                                 

@@ -71,9 +71,7 @@ struct ScheduleUpdateBanner: View {
         }.frame(height: 22)
     }
     private func background<Content: View>(_ content: Content) -> some View {
-        content.foregroundColor(Color("TextColor")).padding().frame(maxWidth: .infinity).background(Color("CardBG")).overlay(
-            RoundedRectangle(cornerRadius: CGFloat(10.0)).stroke(Color("CardBorder"), lineWidth:3)
-        ).cornerRadius(10.0).accessibilityElement(children: .combine)
+        content.foregroundColor(Color("TextColor")).padding().frame(maxWidth: .infinity).card().accessibilityElement(children: .combine)
     }
 }
 

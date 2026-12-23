@@ -47,9 +47,7 @@ struct StationCard: View {
                     }.fixedSize().redacted(reason: self.loadingTravelTime ? .placeholder : [])
                 }
             }.padding(.leading, 20).padding([.vertical,.trailing]).foregroundColor(Color("TextColor"))
-        }.cornerRadius(10).background(Color("CardBG")).overlay(
-            RoundedRectangle(cornerRadius: CGFloat(10.0)).stroke(Color("CardBorder"), lineWidth:3)
-        ).cornerRadius(10.0).task(id: TravelTimeRequest(location: self.appState.location, isWanted: self.showTravelTime && self.displayNavigationTime)) {
+        }.card().task(id: TravelTimeRequest(location: self.appState.location, isWanted: self.showTravelTime && self.displayNavigationTime)) {
             guard self.showTravelTime && self.displayNavigationTime, let location = self.appState.location else {
                 self.travelTime = nil
                 return

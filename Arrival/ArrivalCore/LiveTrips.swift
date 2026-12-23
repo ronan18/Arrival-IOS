@@ -103,6 +103,20 @@ public extension ArrivalDataManager {
         }
         return nil
     }
+    /// The next way there after one of a trip's trains, for if someone doesn't get on that one.
+    /// - Parameter departs: when that train leaves.
+    func backup(for plan: LiveTripPlan, leg index: Int, departs: Date) async -> (departs: Date, arrives: Date)? {
+        guard let from = self.stations.byStopID(plan.legs[index].from.station), let to = self.stations.byStopID(plan.to.station) else {
+            return nil
+        }
+        for case .tripPlan(let trip) in await self.tripPlans(from: from, to: to, time: TripTime(type: .leave, time: departs)).map(\.type) {
+            guard let first = trip.connections.first, let last = trip.connections.last, first.tripId != plan.legs[index].trip, first.expectedStartTime > departs else {
+                continue
+            }
+            return (first.expectedStartTime, last.expectedEndTime)
+        }
+        return nil
+    }
     /// The rest of a trip, for someone who is on or taking a train that may not be the planned one.
     /// - Parameter next: the first station where they can still get off.
     func replan(_ plan: LiveTripPlan, from index: Int, aboard trip: String, day: String, next: String? = nil) async -> LiveTripPlan? {

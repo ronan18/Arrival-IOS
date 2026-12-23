@@ -11,7 +11,8 @@ import WidgetKit
 struct TripLiveActivity: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: TripAttributes.self) {context in
-            TripLockScreen(moment: TripMoment(context)).padding().activityBackgroundTint(Color.black.opacity(0.75)).activitySystemActionForegroundColor(.white).foregroundColor(.white).widgetURL(LiveLink.trip)
+            let moment = TripMoment(context)
+            TripLockScreen(moment: moment).padding().activityBackgroundTint(moment.isLit ? moment.lineColor : Color.black.opacity(0.75)).activitySystemActionForegroundColor(moment.textColor).foregroundColor(moment.textColor).widgetURL(LiveLink.trip)
         } dynamicIsland: {context in
             let moment = TripMoment(context)
             return DynamicIsland {
@@ -26,6 +27,7 @@ struct TripLiveActivity: Widget {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(moment.place).font(.headline).lineLimit(1).minimumScaleFactor(0.7)
                         TripFooter(moment: moment)
+                        TripDestination(moment: moment)
                     }.padding(.horizontal, IslandInset.side).padding(.bottom, IslandInset.bottom)
                 }
             } compactLeading: {
@@ -63,6 +65,25 @@ struct TripMoment {
     var isAsking: Bool {
         return self.status.isUnsure == true && self.status.problem == nil
     }
+    /// Whether to offer saying that they're on the train that is about to leave.
+    var isBoarding: Bool {
+        return self.status.isBoarding == true && !self.isRiding && self.status.problem == nil
+    }
+    /// Whether the stop to get off at is next, which fills the Lock Screen with the line's color. The same rule as in the app,
+    /// also when there's a problem.
+    var isLit: Bool {
+        return self.status.phase == .riding && self.status.stopsLeft <= 1
+    }
+    /// What can be read on the line's color.
+    var textColor: Color {
+        guard self.isLit else {
+            return .white
+        }
+        guard let value = self.leg?.color.flatMap({ UInt32($0, radix: 16) }) else {
+            return .black
+        }
+        return 0.299 * Double(value >> 16 & 0xFF) + 0.587 * Double(value >> 8 & 0xFF) + 0.114 * Double(value & 0xFF) > 150 ? .black : .white
+    }
     /// Without updates, a train that should have left by now probably has.
     var isRiding: Bool {
         return self.status.phase == .riding || (self.isStale && self.status.phase != .arrived && Date.now.timeIntervalSince1970 > Double(self.status.departs))
@@ -80,15 +101,22 @@ struct TripMoment {
             return "tram.fill"
         }
     }
-    var tint: Color {
-        return self.status.problem != nil ? .yellow : Color(line: self.leg?.color)
+    var lineColor: Color {
+        return Color(line: self.leg?.color)
     }
+    var tint: Color {
+        return self.status.problem != nil ? .yellow : self.lineColor
+    }
+    /// What to do, in the same words as in the app.
     var title: String {
-        return self.status.phase == .arrived || self.isRiding ? "\(self.lead) \(self.place)" : self.place
+        if (self.isLit) {
+            return "Get off at the next stop"
+        }
+        return self.lead == "Change to" ? "Change to the \(self.place)" : "\(self.lead) \(self.place)"
     }
     /// What to do, without where.
     var lead: String {
-        return self.status.phase == .arrived ? "Arrived at" : self.isRiding ? (self.status.stopsLeft <= 1 ? "Next stop" : "Get off at") : self.status.phase == .changing ? "Change to" : "Take the"
+        return self.status.phase == .arrived ? "You're at" : self.isRiding ? (self.status.stopsLeft <= 1 ? "Next stop" : "Get off at") : self.status.phase == .changing ? "Change to" : "Take the"
     }
     var place: String {
         if (self.status.phase == .arrived) {
@@ -113,15 +141,20 @@ struct TripMoment {
         switch self.status.phase {
         case .waiting, .changing:
             var parts = [self.leg?.from ?? ""]
-            if let platform = self.status.platform {
-                parts.append("platform \(platform)")
+            if let place = self.status.connection?.place ?? self.status.platform.map({ "platform \($0)" }) {
+                parts.append(place)
             }
             if (self.status.late >= 60) {
                 parts.append("\(self.status.late / 60) min late")
             }
-            return parts.joined(separator: " · ")
+            return parts.joined(separator: ", ")
         case .riding:
-            return self.status.stopsLeft <= 1 ? "Get off at the next stop" : "Next stop \(self.status.nextStop ?? "") · \(self.status.stopsLeft) stops left"
+            guard self.status.stopsLeft <= 1 else {
+                return "\(self.status.stopsLeft) stops, next is \(self.status.nextStop ?? "")"
+            }
+            // Where to go once they're off
+            let next: [String?] = self.status.connection.map({ $0.isTight ? ["change quickly", $0.place] : ["then change", $0.place] }) ?? []
+            return ([self.leg?.to] + next).compactMap({ $0 }).joined(separator: ", ")
         case .arrived:
             return "Your trip is over"
         }
@@ -163,21 +196,37 @@ private struct TripFooter: View {
                     Button("Missed it", intent: TripAnswer(isOnTrain: false))
                 }.font(.subheadline.bold()).buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small).tint(.white)
             } else {
-                Text(self.moment.detail).font(.subheadline).lineLimit(1).minimumScaleFactor(0.8)
+                HStack {
+                    Text(self.moment.detail).font(.subheadline).lineLimit(1).minimumScaleFactor(0.8)
+                    if #available(iOS 17.0, *), self.moment.isBoarding {
+                        Spacer()
+                        Button("I'm on", intent: TripAnswer(isOnTrain: true)).font(.subheadline.bold()).buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small).tint(.white)
+                    }
+                }
             }
             if (self.moment.isRiding && self.status.departs < self.status.arrives) {
-                ProgressView(timerInterval: Date(timeIntervalSince1970: TimeInterval(self.status.departs))...Date(timeIntervalSince1970: TimeInterval(self.status.arrives)), countsDown: false, label: { EmptyView() }, currentValueLabel: { EmptyView() }).tint(self.moment.tint)
+                ProgressView(timerInterval: Date(timeIntervalSince1970: TimeInterval(self.status.departs))...Date(timeIntervalSince1970: TimeInterval(self.status.arrives)), countsDown: false, label: { EmptyView() }, currentValueLabel: { EmptyView() }).tint(self.moment.isLit ? self.moment.textColor : self.moment.tint)
             }
-            if (self.status.phase != .arrived) {
-                HStack {
-                    Text(self.moment.attributes.destination).lineLimit(1)
-                    Spacer()
-                    if (self.status.isLive && !self.moment.isStale) {
-                        Image(systemName: "wifi").accessibilityLabel("live")
-                    }
-                    Text(Date(timeIntervalSince1970: TimeInterval(self.status.finishes)), format: Countdown.clock).monospacedDigit()
-                }.font(.caption).opacity(0.8)
-            }
+        }
+    }
+}
+
+/// Where the trip goes, and when it gets there.
+private struct TripDestination: View {
+    let moment: TripMoment
+    private var status: LiveTripStatus {
+        return self.moment.status
+    }
+    var body: some View {
+        if (self.status.phase != .arrived) {
+            HStack {
+                Text(self.moment.attributes.destination).lineLimit(1)
+                Spacer()
+                if (self.status.isLive && !self.moment.isStale) {
+                    Image(systemName: "wifi").accessibilityLabel("live")
+                }
+                Text("arrives \(Date(timeIntervalSince1970: TimeInterval(self.status.finishes)), format: Countdown.clock)").monospacedDigit()
+            }.font(.caption).opacity(0.8)
         }
     }
 }
@@ -186,9 +235,10 @@ private struct TripLockScreen: View {
     let moment: TripMoment
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
+            TripDestination(moment: self.moment)
             HStack(alignment: .center) {
-                Image(systemName: self.moment.symbol).foregroundColor(self.moment.tint).accessibilityHidden(true)
-                Text(self.moment.title).font(.headline).lineLimit(2)
+                Image(systemName: self.moment.symbol).foregroundColor(self.moment.isLit ? self.moment.textColor : self.moment.tint).accessibilityHidden(true)
+                Text(self.moment.title).font(.headline).lineLimit(2).minimumScaleFactor(0.8).fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 TripCountdown(moment: self.moment)
             }

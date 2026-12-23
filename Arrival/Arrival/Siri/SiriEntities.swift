@@ -17,9 +17,9 @@ struct StationEntity: IndexedEntity {
     static let defaultQuery = StationQuery()
     
     let id: String
-    @Property(title: "Name")
+    @Property(title: "Name", description: "The station's name.")
     var name: String
-    @Property(title: "Lines")
+    @Property(title: "Lines", description: "The colors of the BART lines that stop at the station.")
     var lines: [String]
     private let otherNames: [String]
     private let latitude: Double?
@@ -76,14 +76,16 @@ struct TrainEntity: AppEntity {
     static let defaultQuery = TrainQuery()
     
     let id: String
-    @Property(title: "Destination")
+    @Property(title: "Destination", description: "The last station the train goes to.")
     var destination: String
-    @Property(title: "Station")
+    @Property(title: "Station", description: "The station the train leaves from.")
     var station: String
-    @Property(title: "Departure Time")
+    @Property(title: "Departure Time", description: "When the train leaves the station.")
     var departs: Date
-    @Property(title: "Is Live")
+    @Property(title: "Is Live", description: "Whether the departure time is a live prediction instead of the schedule.")
     var isLive: Bool
+    @Property(title: "Line", description: "The color of the BART line the train is on, which is what the line is called.")
+    var line: String?
     let routeColor: String?
     
     init(_ departure: Departure) {
@@ -93,9 +95,10 @@ struct TrainEntity: AppEntity {
         self.station = ArrivalDataManager.shared.stations.byStopID(departure.stationId)?.shortName ?? ""
         self.departs = departure.time
         self.isLive = departure.isLive
+        self.line = departure.line?.rawValue.capitalized
     }
     var displayRepresentation: DisplayRepresentation {
-        return DisplayRepresentation(title: "\(self.destination) train", subtitle: "Leaves \(self.station) at \(self.departs.bayTime)", image: .init(systemName: "tram.fill"))
+        return DisplayRepresentation(title: "\(self.destination) train", subtitle: "\(self.line.map({ "\($0) line, leaves" }) ?? "Leaves") \(self.station) at \(self.departs.bayTime)", image: .init(systemName: "tram.fill"))
     }
 }
 
@@ -119,11 +122,11 @@ struct AlertEntity: AppEntity {
     static let defaultQuery = AlertQuery()
     
     let id: String
-    @Property(title: "Title")
+    @Property(title: "Title", description: "The alert's title.")
     var title: String
-    @Property(title: "Text")
+    @Property(title: "Text", description: "What the alert says.")
     var text: String
-    @Property(title: "Link")
+    @Property(title: "Link", description: "A page with more about the alert.")
     var link: URL?
     
     init(_ alert: BARTAlert) {
@@ -152,17 +155,17 @@ struct AlertQuery: EntityQuery {
 struct TripEntity: TransientAppEntity {
     static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "BART Trip", numericFormat: "\(placeholder: .int) BART trips")
     
-    @Property(title: "From")
+    @Property(title: "From", description: "The station the trip starts at.")
     var from: String
-    @Property(title: "To")
+    @Property(title: "To", description: "The station the trip ends at.")
     var to: String
-    @Property(title: "Departure Time")
+    @Property(title: "Departure Time", description: "When the first train leaves.")
     var departs: Date
-    @Property(title: "Arrival Time")
+    @Property(title: "Arrival Time", description: "When the trip gets to its last station.")
     var arrives: Date
-    @Property(title: "First Train")
+    @Property(title: "First Train", description: "The destination of the first train to take.")
     var train: String
-    @Property(title: "Changes")
+    @Property(title: "Changes", description: "Where to change trains, if anywhere.")
     var changes: [String]
     
     init() {}
@@ -190,11 +193,36 @@ enum DirectionOption: String, AppEnum {
     }
 }
 
+@available(iOS 27.0, *)
+enum LineOption: String, AppEnum {
+    case yellow
+    case orange
+    case green
+    case red
+    case blue
+    case beige
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "BART Line"
+    static let caseDisplayRepresentations: [LineOption: DisplayRepresentation] = [
+        .yellow: DisplayRepresentation(title: "Yellow", synonyms: ["Yellow Line"]),
+        .orange: DisplayRepresentation(title: "Orange", synonyms: ["Orange Line"]),
+        .green: DisplayRepresentation(title: "Green", synonyms: ["Green Line"]),
+        .red: DisplayRepresentation(title: "Red", synonyms: ["Red Line"]),
+        .blue: DisplayRepresentation(title: "Blue", synonyms: ["Blue Line"]),
+        .beige: DisplayRepresentation(title: "Beige", synonyms: ["Beige Line", "Oakland Airport Connector", "Oakland Airport"])
+    ]
+    var line: BARTLine {
+        return BARTLine(rawValue: self.rawValue)!
+    }
+}
+
 enum SiriError: Error, CustomLocalizedStringResourceConvertible {
     case noStation
     case noAlerts
     case sameStation
     case tooLate
+    case noTrip
+    case noWay
+    case notStarted
     var localizedStringResource: LocalizedStringResource {
         switch self {
         case .noStation:
@@ -205,6 +233,12 @@ enum SiriError: Error, CustomLocalizedStringResourceConvertible {
             return "That trip starts and ends at the same station."
         case .tooLate:
             return "That time has already passed."
+        case .noTrip:
+            return "You're not on a trip in Arrival."
+        case .noWay:
+            return "I couldn't find a trip there right now."
+        case .notStarted:
+            return "That trip couldn't be started."
         }
     }
 }
@@ -223,5 +257,38 @@ private extension Route {
     /// For example "Yellow". BART has one route for each direction, such as "Yellow-N".
     var lineName: String? {
         return self.routeShortName?.split(separator: "-").first.map(String.init)
+    }
+}
+
+// Describes properties to Siri from iOS 27.3, which is the first version that can. Before that they only have a title.
+@available(iOS 27.0, *)
+extension EntityProperty {
+    convenience init(title: LocalizedStringResource, description: LocalizedStringResource) where Value.ValueType == String {
+        if #available(iOS 27.3, *) {
+            self.init(title: title, description: description, authenticationPolicy: nil, visibility: nil)
+        } else {
+            self.init(title: title)
+        }
+    }
+    convenience init(title: LocalizedStringResource, description: LocalizedStringResource) where Value.ValueType == Date {
+        if #available(iOS 27.3, *) {
+            self.init(title: title, description: description, authenticationPolicy: nil, visibility: nil)
+        } else {
+            self.init(title: title)
+        }
+    }
+    convenience init(title: LocalizedStringResource, description: LocalizedStringResource) where Value.ValueType == Bool {
+        if #available(iOS 27.3, *) {
+            self.init(title: title, description: description, authenticationPolicy: nil, visibility: nil)
+        } else {
+            self.init(title: title)
+        }
+    }
+    convenience init(title: LocalizedStringResource, description: LocalizedStringResource) where Value.ValueType == URL {
+        if #available(iOS 27.3, *) {
+            self.init(title: title, description: description, authenticationPolicy: nil, visibility: nil)
+        } else {
+            self.init(title: title)
+        }
     }
 }
