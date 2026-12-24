@@ -40,6 +40,11 @@ extension Date {
     var bayTime: String {
         return self.bayFormat("jm")
     }
+    /// For example "8:05am"
+    var bayShortTime: String {
+        let time = self.bayTime
+        return time.dropLast(3) + time.suffix(2).lowercased()
+    }
     var isTodayInBayArea: Bool {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = .bayArea
@@ -62,18 +67,24 @@ enum Lateness {
 extension View {
     /// Puts how many minutes late it is after a time, such as "(+6)", and makes it red.
     /// - Parameter color: something else than red, where that can't be read.
-    func late(_ delay: TimeInterval?, color: Color? = nil) -> some View {
-        self.modifier(LateTime(minutes: Lateness.minutes(delay), color: color ?? Lateness.color))
+    /// - Parameter scheduled: when it should have been, to show that crossed out instead of the minutes.
+    func late(_ delay: TimeInterval?, color: Color? = nil, scheduled: Date? = nil) -> some View {
+        self.modifier(LateTime(minutes: Lateness.minutes(delay), color: color ?? Lateness.color, scheduled: scheduled))
     }
 }
 private struct LateTime: ViewModifier {
     let minutes: Int?
     let color: Color
+    let scheduled: Date?
     func body(content: Content) -> some View {
         if let minutes = self.minutes {
             HStack(alignment: .lastTextBaseline, spacing: 3) {
                 content
-                Text("(+\(minutes))").font(.caption.bold()).accessibilityLabel("\(minutes) min late")
+                if let scheduled = self.scheduled {
+                    Text(scheduled.bayShortTime).font(.caption).strikethrough().foregroundColor(.secondary).accessibilityLabel("\(minutes) min late, scheduled for \(scheduled.bayTime)")
+                } else {
+                    Text("(+\(minutes))").font(.caption.bold()).accessibilityLabel("\(minutes) min late")
+                }
             }.foregroundColor(self.color).lineLimit(1).fixedSize()
         } else {
             content

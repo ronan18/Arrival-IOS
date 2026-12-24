@@ -13,7 +13,8 @@ import UIKit
 ///
 /// With the app open the phone vibrates. Otherwise the server has the Live Activity alert them, or the app does if that
 /// didn't get through, because BART's tunnels often have no signal. And in case the app isn't running either, there is
-/// always a notification set on the phone itself for when their stop should be next.
+/// always a notification set on the phone itself for when their stop should be next. When the train is almost there is said the
+/// same way, but only set on the phone if the server doesn't know about the trip.
 @MainActor
 enum TripBuzz {
     private static let center = UNUserNotificationCenter.current()
@@ -32,6 +33,9 @@ enum TripBuzz {
     }
     private static func id(_ leg: Int) -> String {
         return "trip-next-stop-\(leg)"
+    }
+    private static func arrivingID(_ leg: Int) -> String {
+        return "trip-arriving-\(leg)"
     }
     
     static func askPermission() async {
@@ -53,7 +57,7 @@ enum TripBuzz {
     }
     /// Whether the server's notification got here.
     static func hasNotification(like notice: LiveNotice, since date: Date) async -> Bool {
-        return await self.center.deliveredNotifications().contains(where: { $0.request.identifier == self.id(notice) && $0.date >= date })
+        return await self.center.deliveredNotifications().contains(where: { $0.request.identifier == self.id(notice) && $0.date >= date && (!notice.isNextStop || $0.request.content.title == notice.title) })
     }
     /// The server gives its notifications the same names.
     private static func id(_ notice: LiveNotice) -> String {
@@ -62,37 +66,49 @@ enum TripBuzz {
     static func notify(_ notice: LiveNotice) {
         self.add(UNNotificationRequest(identifier: self.id(notice), content: self.content(notice), trigger: nil))
     }
-    /// Sets a notification for every train's stop to get off at, going by what is known now. Replaces the ones before.
-    /// - Parameter isFollowing: whether the app is there to say it. These then stay ahead of it, and only come if it stops.
-    static func schedule(_ plan: LiveTripPlan, trains: [LiveTrain?], status: LiveTripStatus, isFollowing: Bool) {
+    /// Sets notifications for every train's stop to get off at, going by what is known now: when it is next, and when the train is
+    /// almost there. Replaces the ones before.
+    /// - Parameters:
+    ///   - isFollowing: whether the app is there to say it. These then stay ahead of it, and only come if it stops.
+    ///   - isServed: whether the server says when the train is almost there. It knows if the train got late after the app was
+    ///     closed, and "arriving" is no use when it's wrong.
+    static func schedule(_ plan: LiveTripPlan, trains: [LiveTrain?], status: LiveTripStatus, isFollowing: Bool, isServed: Bool) {
         let now = Int(Date.now.timeIntervalSince1970)
         for index in 0..<8 {
-            var due: Int? = nil
+            guard plan.legs.indices.contains(index), index >= status.leg else {
+                self.set(self.id(index), nil, due: nil, now: now)
+                self.set(self.arrivingID(index), nil, due: nil, now: now)
+                continue
+            }
+            let isRiding = index == status.leg && status.phase == .riding
+            let visits = plan.visits(leg: index, train: trains.indices.contains(index) ? trains[index] : nil, at: now)
+            let connection = plan.connection(after: index, trains: trains, at: now)
+            // It is next once the train leaves the stop before it
+            let leaves = visits[visits.count - 2].departs, arriving = LiveTripPlan.arriving(visits)
             // Once the stop is next, that has been said already
-            if (plan.legs.indices.contains(index) && index >= status.leg && !(index == status.leg && status.phase == .riding && status.stopsLeft <= 1)) {
-                // It is next once the train leaves the stop before it
-                let visits = plan.visits(leg: index, train: trains.indices.contains(index) ? trains[index] : nil, at: now)
-                let leaves = visits[visits.count - 2].departs
-                due = isFollowing ? max(leaves + 40, now + 40) : leaves + 15
-            }
-            guard let due = due, due > now + 1 else {
-                if (self.scheduled.removeValue(forKey: index) != nil) {
-                    self.remove([self.id(index)])
-                }
-                continue
-            }
-            // Not every few seconds for nothing
-            if let known = self.scheduled[index], abs(known.due - due) < 10, known.station == plan.legs[index].to.station {
-                continue
-            }
-            self.scheduled[index] = (due, plan.legs[index].to.station)
-            self.add(UNNotificationRequest(identifier: self.id(index), content: self.content(plan.nextStopNotice(leg: index, connection: plan.connection(after: index, trains: trains, at: now))), trigger: UNTimeIntervalNotificationTrigger(timeInterval: TimeInterval(due - now), repeats: false)))
+            self.set(self.id(index), plan.nextStopNotice(leg: index, connection: connection), due: isRiding && status.stopsLeft <= 1 ? nil : isFollowing ? max(leaves + 40, now + 40) : leaves + 15, now: now)
+            self.set(self.arrivingID(index), plan.arrivingNotice(leg: index, connection: connection), due: (isRiding && status.isArriving == true) || (isServed && !isFollowing) ? nil : isFollowing ? max(arriving + 20, now + 40) : arriving, now: now)
         }
     }
-    private static var scheduled: [Int: (due: Int, station: String)] = [:]
+    /// - Parameter due: nil to not have this one.
+    private static func set(_ id: String, _ notice: LiveNotice?, due: Int?, now: Int) {
+        guard let notice = notice, let due = due, due > now + 1 else {
+            if (self.scheduled.removeValue(forKey: id) != nil) {
+                self.remove([id])
+            }
+            return
+        }
+        // Not every few seconds for nothing
+        if let known = self.scheduled[id], abs(known.due - due) < 10, known.title == notice.title {
+            return
+        }
+        self.scheduled[id] = (due, notice.title)
+        self.add(UNNotificationRequest(identifier: id, content: self.content(notice), trigger: UNTimeIntervalNotificationTrigger(timeInterval: TimeInterval(due - now), repeats: false)))
+    }
+    private static var scheduled: [String: (due: Int, title: String)] = [:]
     static func cancel() {
         self.scheduled = [:]
-        self.remove((0..<8).map(self.id))
+        self.remove((0..<8).flatMap({ [self.id($0), self.arrivingID($0)] }))
     }
     private static func content(_ notice: LiveNotice) -> UNNotificationContent {
         let content = UNMutableNotificationContent()

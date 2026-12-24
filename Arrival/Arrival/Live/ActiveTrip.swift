@@ -35,6 +35,16 @@ final class ActiveTrip: ObservableObject {
     @Published private(set) var status: LiveTripStatus? = nil
     /// Whether the trip is on screen, instead of the home screen.
     @Published var isShowing = false
+    /// Whether the trip is over and only still there to go away nicely. Nothing may change or save it anymore.
+    @Published private(set) var isEnding = false
+    /// What the watch follows. Nil without a trip.
+    var watchTrip: WatchTrip? {
+        guard !self.isEnding, let plan = self.plan else {
+            return nil
+        }
+        // Older versions didn't save when it began, but no two trips leave at the same time
+        return WatchTrip(id: self.began ?? plan.from.departs, plan: plan, trains: self.trains)
+    }
     /// Whether there is a trip, but the home screen is on screen.
     var isMinimized: Bool {
         return self.plan != nil && !self.isShowing
@@ -81,7 +91,8 @@ final class ActiveTrip: ObservableObject {
     private var lastLoggedSpot = Date.distantPast
     /// Someone who picked a train themselves doesn't need to hear about others.
     private var hasChosen = false
-    /// The trains whose next stop is the one to get off at, and that has been said.
+    /// The trains whose next stop is the one to get off at, and that has been said. With "arriving" after it once it was said that
+    /// the train is almost there.
     private var announced: Set<String> = []
     /// The delays that have been said.
     private var delays = LiveDelayWatch()
@@ -106,6 +117,7 @@ final class ActiveTrip: ObservableObject {
         }
         guard let data = UserDefaults.standard.data(forKey: Self.key), let saved = try? JSONDecoder().decode(Saved.self, from: data) else {
             LiveUpdates.shared.resume(plan: nil)
+            TripSharing.shared.finish()
             return
         }
         let status = saved.plan.status(trains: saved.trains, at: Self.now)
@@ -113,6 +125,7 @@ final class ActiveTrip: ObservableObject {
             Usage.count(ride: .unfinished)
             self.forget()
             LiveUpdates.shared.resume(plan: nil)
+            TripSharing.shared.finish()
             return
         }
         self.plan = saved.plan
@@ -137,6 +150,7 @@ final class ActiveTrip: ObservableObject {
             return false
         }
         Usage.started(plan)
+        TripSharing.shared.stop()
         self.reset()
         TripLog.add("START \(Self.describe(plan)), location \(TripLocator.isOn ? "on" : "off")")
         self.trains = ArrivalDataManager.shared.liveTrains(for: plan)
@@ -155,6 +169,7 @@ final class ActiveTrip: ObservableObject {
         }
         self.save()
         self.open()
+        WatchLink.shared.update()
         // The trip says when its first train comes
         await LiveUpdates.shared.endStation()
         await LiveUpdates.shared.start(plan, status: status)
@@ -164,6 +179,9 @@ final class ActiveTrip: ObservableObject {
         return true
     }
     func end() async {
+        guard !self.isEnding else {
+            return
+        }
         TripLog.add("END")
         if (self.plan != nil && self.status?.phase != .arrived) {
             Usage.count(.end)
@@ -173,17 +191,35 @@ final class ActiveTrip: ObservableObject {
             }
         }
         self.stop()
+        TripSharing.shared.stop()
         self.forget()
-        withAnimation {
-            self.isShowing = false
-            self.plan = nil
-            self.status = nil
+        self.isEnding = true
+        WatchLink.shared.update()
+        let ending = Task {
+            await LiveUpdates.shared.endTrips(with: nil)
         }
-        self.trains = []
-        self.reset()
-        await LiveUpdates.shared.endTrips(with: nil)
+        if (self.isShowing && self.isOpen) {
+            // Collapses into its card first, which needs the trip to still be there
+            withAnimation(.spring(response: 0.4, dampingFraction: 0.95)) {
+                self.isShowing = false
+            }
+            try? await Task.sleep(nanoseconds: 380_000_000)
+        }
+        // Another trip can have started meanwhile
+        if (self.isEnding) {
+            // Then the card slides off the screen
+            withAnimation(.easeIn(duration: 0.3)) {
+                self.isShowing = false
+                self.plan = nil
+                self.status = nil
+            }
+            self.trains = []
+            self.reset()
+        }
+        await ending.value
     }
     private func reset() {
+        self.isEnding = false
         self.marks = []
         self.failedFixes = 0
         self.message = nil
@@ -230,6 +266,9 @@ final class ActiveTrip: ObservableObject {
         guard let plan = self.plan, let status = self.status, status.phase != .arrived else {
             return
         }
+        guard !self.isEnding else {
+            return
+        }
         LiveUpdates.shared.restoreTrip(plan, status: status)
         self.locator.start()
         Task {
@@ -272,7 +311,7 @@ final class ActiveTrip: ObservableObject {
     }
     /// Call when the setting changes.
     func updateLocator() {
-        guard self.plan != nil, self.status?.phase != .arrived else {
+        guard !self.isEnding, self.plan != nil, self.status?.phase != .arrived else {
             return
         }
         self.locator.start()
@@ -280,14 +319,14 @@ final class ActiveTrip: ObservableObject {
     /// Sets notifications in case neither the server nor the app gets to say that the stop is next. While the app is
     /// running these keep moving ahead of it, so they only come if it stops.
     private func setNotifications() {
-        guard let plan = self.plan, let status = self.status, status.phase != .arrived, !self.isOpen else {
+        guard !self.isEnding, let plan = self.plan, let status = self.status, status.phase != .arrived, !self.isOpen else {
             TripBuzz.cancel()
             return
         }
-        TripBuzz.schedule(plan, trains: self.trains, status: status, isFollowing: self.locator.isRunning)
+        TripBuzz.schedule(plan, trains: self.trains, status: status, isFollowing: self.locator.isRunning, isServed: LiveUpdates.shared.isTripServed)
     }
     private func refresh() async {
-        guard !self.isRefreshing, self.plan != nil, self.status?.phase != .arrived else {
+        guard !self.isRefreshing, !self.isEnding, self.plan != nil, self.status?.phase != .arrived else {
             return
         }
         self.isRefreshing = true
@@ -312,6 +351,7 @@ final class ActiveTrip: ObservableObject {
         await self.findBetter()
         LiveUpdates.shared.setAlertedByApp(self.isAlerting)
         LiveUpdates.shared.sendTrip()
+        TripSharing.shared.send()
         if (!self.isOpen) {
             self.setNotifications()
         }
@@ -327,7 +367,7 @@ final class ActiveTrip: ObservableObject {
     }
     /// Goes by the latest predictions, and tells someone what changed.
     private func updateStatus() {
-        guard let plan = self.plan, let old = self.status else {
+        guard !self.isEnding, let plan = self.plan, let old = self.status else {
             return
         }
         // Right after the app opens, what was saved is better than what there is so far
@@ -358,6 +398,10 @@ final class ActiveTrip: ObservableObject {
         if (status.late >= 5 * 60 && status.phase != .arrived) {
             self.mark(.late)
         }
+        // Also from what follows here, such as a notice
+        defer {
+            WatchLink.shared.update()
+        }
         self.locator.needsAccuracy(status.phase == .riding ? status.isUnsure == true : status.departs - Self.now < 10 * 60)
         if (status.phase == .arrived) {
             Usage.count(.arrive)
@@ -366,6 +410,7 @@ final class ActiveTrip: ObservableObject {
                 self.mark(.smooth)
             }
             self.stop()
+            TripSharing.shared.finish()
             self.forget()
             self.better = nil
             self.waitingNotice = nil
@@ -376,7 +421,11 @@ final class ActiveTrip: ObservableObject {
         }
         if let notice = plan.notice(from: old, to: status) {
             let train = plan.legs[status.leg].trip
-            if (!notice.isNextStop || self.announced.insert(train).inserted) {
+            if (notice.isArriving) {
+                // Too late to still say that it's next
+                self.announced.insert(train)
+            }
+            if (!notice.isNextStop || self.announced.insert(notice.isArriving ? train + " arriving" : train).inserted) {
                 self.tell(notice)
             }
         } else if (self.waitingNotice == nil) {
@@ -427,6 +476,7 @@ final class ActiveTrip: ObservableObject {
     }
     private func tell(_ notice: LiveNotice) {
         TripLog.add("SAY \(notice.title) (\(self.isOpen ? "app open" : self.isAlerting ? "in the background" : "left to the server"))")
+        WatchLink.shared.tell(notice)
         guard !self.isOpen else {
             TripBuzz.vibrate()
             withAnimation {
@@ -471,7 +521,7 @@ final class ActiveTrip: ObservableObject {
     
     /// - Parameter notice: what to tell someone who didn't do this themselves.
     private func change(to plan: LiveTripPlan, notice: LiveNotice? = nil) {
-        guard let old = self.plan else {
+        guard !self.isEnding, let old = self.plan else {
             return
         }
         TripLog.add("CHANGE \(notice?.title ?? "by hand"): \(Self.describe(plan))")
@@ -503,6 +553,11 @@ final class ActiveTrip: ObservableObject {
             await self.findBackup()
         }
         LiveUpdates.shared.changeTrip(plan)
+        TripSharing.shared.change(to: plan)
+        if let notice = notice {
+            WatchLink.shared.tell(notice)
+        }
+        WatchLink.shared.update()
         if let notice = notice, self.isOpen {
             TripBuzz.vibrate()
         } else if let notice = notice {
@@ -516,7 +571,7 @@ final class ActiveTrip: ObservableObject {
     }
     /// Whether nothing changed while something was being looked up.
     private func isStill(_ plan: LiveTripPlan) -> Bool {
-        return self.plan == plan && self.status?.phase != .arrived
+        return !self.isEnding && self.plan == plan && self.status?.phase != .arrived
     }
     /// Compares where someone is with where the trains are.
     private func followLocation() async {
@@ -811,7 +866,7 @@ final class ActiveTrip: ObservableObject {
         return status.phase == .riding ? leg.to.station : leg.from.station
     }
     private func save() {
-        guard let plan = self.plan, let data = try? JSONEncoder().encode(Saved(plan: plan, trains: self.trains, marks: self.marks.sorted(), due: self.due, began: self.began, delays: self.delays, backup: self.backup)) else {
+        guard !self.isEnding, let plan = self.plan, let data = try? JSONEncoder().encode(Saved(plan: plan, trains: self.trains, marks: self.marks.sorted(), due: self.due, began: self.began, delays: self.delays, backup: self.backup)) else {
             return
         }
         UserDefaults.standard.set(data, forKey: Self.key)

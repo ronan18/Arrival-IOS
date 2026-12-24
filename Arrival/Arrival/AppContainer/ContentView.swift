@@ -16,7 +16,7 @@ struct ContentView: View {
         ZStack {
             HomeScreen().environmentObject(appState).accessibilityHidden(self.trip.isShowing)
             if let plan = self.trip.plan, let status = self.trip.status, !self.unfolding.isRunning {
-                TripSurface(plan: plan, status: status, collapsed: self.trip.isShowing ? 0 : 1).environmentObject(appState).transition(.move(edge: .bottom)).zIndex(1)
+                TripSurface(plan: plan, status: status, collapsed: self.trip.isShowing ? 0 : 1).environmentObject(appState).allowsHitTesting(!self.trip.isEnding).transition(.asymmetric(insertion: .move(edge: .bottom), removal: .offset(y: 260))).zIndex(1) // It is only a card by the time it goes
             }
         }.overlay(alignment: .top) {
             TripMessage()
@@ -28,7 +28,10 @@ struct ContentView: View {
             if (scene == .active) {
                 self.appState.startTimer()
                 self.trip.open()
-                Usage.open(settings: self.appState.usageSettings)
+                Task {
+                    Usage.open(settings: self.appState.usageSettings + (await WidgetPublisher.usageSettings()))
+                    await WidgetPublisher.review()
+                }
                 Task {
                     await self.appState.refresh()
                 }
@@ -38,6 +41,8 @@ struct ContentView: View {
             }
             if (scene == .background) {
                 Usage.close()
+                WidgetPublisher.close()
+                ScheduleRefresher.close()
             }
         })
         

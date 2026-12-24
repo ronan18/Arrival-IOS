@@ -53,10 +53,20 @@ struct StationAttributes: ActivityAttributes, Hashable {
     }
 }
 
-/// Where tapping a Live Activity goes.
+/// Where tapping a Live Activity or a widget goes.
 enum LiveLink {
     static let trip = URL(string: "arrival://trip")!
     static func station(_ id: String, to: String?) -> URL {
-        return URL(string: "arrival://station/\(id)" + (to.map({ "?to=\($0)" }) ?? "")) ?? URL(string: "arrival://station")!
+        return self.station(id, to: to, tapped: [])
+    }
+    /// - Parameter tapped: what to count when it's opened.
+    static func station(_ id: String, to: String?, tapped: [UsageFeature]) -> URL {
+        let query = (to.map({ ["to=\($0)"] }) ?? []) + tapped.map({ "tapped=\($0.rawValue)" })
+        return URL(string: "arrival://station/\(id)" + (query.isEmpty ? "" : "?" + query.joined(separator: "&"))) ?? URL(string: "arrival://station")!
+    }
+    /// The widget that a link is from, and whether it was for a guess.
+    static func tapped(_ link: URL) -> [UsageFeature] {
+        let items = URLComponents(url: link, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        return items.filter({ $0.name == "tapped" }).compactMap({ $0.value.flatMap(UsageFeature.init(rawValue:)) }).filter(\.isWidget)
     }
 }

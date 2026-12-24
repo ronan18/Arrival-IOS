@@ -15,6 +15,10 @@ struct TrainArrivalFullView: View {
     @State var tripStopTimes: [StopTime] = []
     @State var loading = true
     @State var timeDisplayMode: TimeDisplayType = .etd
+    /// Whether late times come with the scheduled one crossed out, instead of how many minutes late they are.
+    @State private var showsScheduled = false
+    @State private var starting = false
+    @State private var startFailed = false
     var train: Train
     private var serviceDay: Date {
         return self.selected?.serviceDay ?? .now
@@ -24,9 +28,38 @@ struct TrainArrivalFullView: View {
         let before = self.tripStopTimes.filter({ $0.stopSequence <= time.stopSequence }).sorted(by: { $0.stopSequence > $1.stopSequence })
         return before.lazy.compactMap({ self.appState.realtime($0.id, on: self.serviceDay)?.arrival }).first ?? self.appState.realtime(self.selected?.id, on: self.serviceDay)?.departure
     }
-    /// A late train is late everywhere, so only the first and last stops say so.
-    private func isEnd(_ time: StopTime) -> Bool {
-        return time.id == self.tripStopTimes.first?.id || time.id == self.tripStopTimes.last?.id
+    /// Goes from a time, to the scheduled one next to it if it's late, to how many minutes are left.
+    private func switchTimes(isLate: Bool) {
+        if (self.timeDisplayMode == .etd && isLate && !self.showsScheduled) {
+            self.showsScheduled = true
+        } else {
+            self.showsScheduled = false
+            self.timeDisplayMode = self.timeDisplayMode == .etd ? .timeTill : .etd
+        }
+    }
+    /// Whether it leaves soon enough to start a trip on it, and hasn't left yet. The same as for a trip's details.
+    private var canStart: Bool {
+        guard let start = self.selected, !self.starting else {
+            return false
+        }
+        let departs = Date(bartTime: start.departureTime, on: self.serviceDay) + (self.appState.realtime(start.id, on: self.serviceDay)?.departure ?? 0)
+        return departs.timeIntervalSinceNow < 2 * 60 * 60 && departs.timeIntervalSinceNow > -60
+    }
+    /// Starts a trip on this train, to one of its stops.
+    private func start(to time: StopTime) {
+        guard let start = self.selected else {
+            return
+        }
+        self.starting = true
+        Task {
+            if let trip = await ArrivalDataManager.shared.tripPlan(aboard: start.tripId, on: self.serviceDay, from: start.stopId, to: time.stopId), await ActiveTrip.shared.start(trip) {
+                // The trip is right under this
+                self.appState.arrivalToDisplay = nil
+            } else {
+                self.startFailed = true
+            }
+            self.starting = false
+        }
     }
     var body: some View {
         NavigationView {
@@ -47,21 +80,31 @@ struct TrainArrivalFullView: View {
                         }.frame(minHeight: 500).padding(.horizontal)
                     } else {
                         ForEach(self.tripStopTimes) {time in
+                            let delay = self.delay(at: time)
+                            let scheduled = Date(bartTime: time.arrivalTime, on: self.serviceDay)
                             VStack {
                                 HStack {
                                     Text(ArrivalDataManager.shared.stations.byStopID(time.stopId)?.shortName ?? "").font(.headline)
                                     Spacer()
                                     HStack {
                                        
-                                        TimeDisplayText(Date(bartTime: time.arrivalTime, on: self.serviceDay) + (self.delay(at: time) ?? 0), mode: self.timeDisplayMode).late(self.isEnd(time) ? self.delay(at: time) : nil)
-                                    }.onTapGesture(perform: {
+                                        TimeDisplayText(scheduled + (delay ?? 0), mode: self.timeDisplayMode).late(delay, scheduled: self.showsScheduled ? scheduled : nil)
+                                    }.contentShape(Rectangle()).onTapGesture(perform: {
                                         withAnimation {
-                                            self.timeDisplayMode = self.timeDisplayMode == .etd ? .timeTill : .etd
+                                            self.switchTimes(isLate: Lateness.minutes(delay) != nil)
                                         }
                                     })
-                                }.padding(.vertical, 5)
-                                Divider()
-                            }.padding(.horizontal)
+                                }.padding(.vertical, 5).padding(.horizontal).background(Color(uiColor: .systemBackground)).contentShape(Rectangle()).contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 12, style: .continuous)).contextMenu {
+                                    if (self.canStart) {
+                                        Button(action: {
+                                            self.start(to: time)
+                                        }) {
+                                            Label("Start trip to \(ArrivalDataManager.shared.stations.byStopID(time.stopId)?.shortName ?? "here")", systemImage: "tram.fill")
+                                        }
+                                    }
+                                }
+                                Divider().padding(.horizontal)
+                            }
                         }
                     }
                     
@@ -70,7 +113,11 @@ struct TrainArrivalFullView: View {
                 self.appState.arrivalToDisplay = nil
             }){
                 Text("Close")
-            }).navigationBarTitleDisplayMode(.inline).onAppear {
+            }).navigationBarTitleDisplayMode(.inline).alert("This trip can't be started", isPresented: self.$startFailed) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("The train may have been canceled, or the schedule changed.")
+            }.onAppear {
                 switch self.appState.arrivalToDisplay?.type {
                 case .train(let train):
                     self.selected = train.stopTime
@@ -91,7 +138,8 @@ struct TrainArrivalFullView: View {
                     withAnimation {
                         self.loading = false
                         self.tripStopTimes = data.filter({time in
-                            return time.stopSequence > self.selected?.stopSequence ?? 0
+                            // Trains that turn around at SFO have two stops there in the schedule
+                            return time.stopSequence > self.selected?.stopSequence ?? 0 && !data.contains(where: { $0.stopId == time.stopId && $0.stopSequence == time.stopSequence - 1 })
                         })
 
                     }

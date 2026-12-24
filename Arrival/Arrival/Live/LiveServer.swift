@@ -46,10 +46,61 @@ struct LiveServer {
         _ = try await self.send("live/\(id)", method: "DELETE", body: String?.none)
     }
     
+    /// Makes a link to a trip.
+    func share(_ request: ShareRequest) async throws -> ShareRegistration {
+        return try await AppSignature.send(request, to: self) {signed in
+            try JSONDecoder().decode(ShareRegistration.self, from: try await self.send("live/share", method: "POST", body: signed))
+        }
+    }
+    /// Something new for the app to sign.
+    func challenge() async throws -> String {
+        return try JSONDecoder().decode(AppChallenge.self, from: try await self.send("live/attest/challenge", method: "POST", body: String?.none)).challenge
+    }
+    /// Has the server check what Apple says about this copy of the app.
+    func pass(for attestation: AppAttestation) async throws -> Data {
+        return try JSONDecoder().decode(AppPass.self, from: try await self.send("live/attest", method: "POST", body: attestation)).pass
+    }
+    func changeShare(_ share: ShareRegistration, to request: ShareRequest) async throws {
+        _ = try await self.send("live/share/\(share.id)", method: "PUT", key: share.key, body: request)
+    }
+    /// A trip that someone else shared, as it is now.
+    func sharedTrip(_ id: String) async throws -> SharedTrip {
+        return try JSONDecoder().decode(SharedTrip.self, from: try await self.send("live/share/\(id)", method: "GET", body: String?.none))
+    }
+    /// Counts that someone looked at it, like the website does.
+    func countView(_ id: String) async throws {
+        _ = try await self.send("live/share/\(id)/view", method: "POST", body: String?.none)
+    }
+    func stopSharing(_ share: ShareRegistration) async throws {
+        _ = try await self.send("live/share/\(share.id)", method: "DELETE", key: share.key, body: String?.none)
+    }
+    
     private static var triedCorrection = Date.distantPast
     /// Gets what to add to BART's times. That's nothing when the admin app turned it off for this kind of build.
     @MainActor
     static func updateCorrection() async {
+        async let trains: () = self.updateLiveCorrections()
+        await self.updateTable()
+        await trains
+    }
+    private static var nextLiveCorrections = Date.distantPast
+    /// The same for each train that is running, which only helps for a few minutes.
+    @MainActor
+    private static func updateLiveCorrections() async {
+        guard let server = self.shared, self.nextLiveCorrections.timeIntervalSinceNow < 0 else {
+            return
+        }
+        // At every other turn of the timer, so once a minute. Trains on December 22 and 23, 2026 were 0.1 seconds further off with
+        // numbers from a minute before than with new ones, and it's half the requests
+        self.nextLiveCorrections = .now + 50
+        let data = try? await server.send("live/corrections/now", query: [.init(name: "channel", value: Usage.channel.rawValue)], method: "GET", body: String?.none)
+        // A server that has none won't for a while
+        if (data.map({ ArrivalDataManager.shared.setLiveCorrections($0) }) != true) {
+            self.nextLiveCorrections = .now + 5 * 60
+        }
+    }
+    @MainActor
+    private static func updateTable() async {
         guard let server = self.shared, self.triedCorrection.timeIntervalSinceNow < -2 * 60, ArrivalDataManager.shared.isCorrectionOld else {
             return
         }
@@ -59,18 +110,24 @@ struct LiveServer {
         }
     }
     
-    private func send(_ path: String, query: [URLQueryItem] = [], method: String, body: (some Encodable)?) async throws -> Data {
+    private func send(_ path: String, query: [URLQueryItem] = [], method: String, key: String? = nil, body: (some Encodable)?) async throws -> Data {
         let url = self.url.appendingPathComponent(path)
         var request = URLRequest(url: query.isEmpty ? url : url.appending(queryItems: query), timeoutInterval: 15)
         request.httpMethod = method
+        if let key = key {
+            request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        }
         if let body = body {
             request.httpBody = try JSONEncoder().encode(body)
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
         let (data, response) = try await URLSession.shared.data(for: request)
-        guard let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else {
-            throw URLError(.badServerResponse)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            throw URLError(.badServerResponse, userInfo: [Self.statusKey: status])
         }
         return data
     }
+    /// What the server answered, in the error for that.
+    static let statusKey = "status"
 }

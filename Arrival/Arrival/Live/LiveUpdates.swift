@@ -118,7 +118,7 @@ final class LiveUpdates: ObservableObject {
     func shows(_ status: LiveTripStatus) -> Bool {
         return self.trips.contains(where: {activity in
             let state = activity.content.state
-            return status.change(from: state) != .big && state.stopsLeft <= status.stopsLeft && abs(state.late - status.late) < 60
+            return status.change(from: state) != .big && state.stopsLeft <= status.stopsLeft && (status.isArriving != true || state.isArriving == true) && abs(state.late - status.late) < 60
         })
     }
     /// What the server should be following. A Live Activity can outlast a few of these.

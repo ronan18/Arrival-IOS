@@ -40,9 +40,11 @@ enum Usage {
     
     // MARK: Counting
     
-    static func count(_ feature: UsageFeature) {
-        let now = Date.now
-        self.change({ $0.count(.feature, feature.rawValue, at: now) })
+    static func count(_ feature: UsageFeature, at date: Date = .now) {
+        self.count(feature: feature.rawValue, at: date)
+    }
+    static func count(feature name: String, at date: Date) {
+        self.change({ $0.count(.feature, name, at: date) })
     }
     /// Use `ActiveTrip.mark(_:)` for a trip that is going on.
     static func count(ride: UsageRide) {

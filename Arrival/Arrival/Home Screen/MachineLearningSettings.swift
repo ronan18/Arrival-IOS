@@ -33,12 +33,13 @@ struct MachineLearningSettings: View {
                     Button("Reset direction suggestions", role: .destructive) {
                         Task {
                             await SuggestionService.shared.resetDirections()
+                            await WidgetPublisher.publish(forgetting: true)
                             await self.countChoices()
                         }
                     }
                 }
             }
-            Section(header: Text("Destinations"), footer: Text("Predicts which station you are most likely to travel to and puts it at the top of the list.").foregroundColor(.gray)) {
+            Section(header: Text("Destinations"), footer: Text("Predicts which station you are most likely to travel to and puts it at the top of the list. Widgets also use this to show the trips you usually take.").foregroundColor(.gray)) {
                 SettingsRow("Destination choices", self.destinationChoices.formatted())
                 Button(role: .destructive, action: {
                     self.resetDestinations = true
@@ -49,6 +50,7 @@ struct MachineLearningSettings: View {
                         Task {
                             await SuggestionService.shared.resetDestinations()
                             await self.appState.updateStationSuggestions()
+                            await WidgetPublisher.publish(forgetting: true)
                             await self.countChoices()
                         }
                     }

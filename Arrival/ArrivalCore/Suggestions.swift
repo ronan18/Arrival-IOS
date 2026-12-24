@@ -55,8 +55,13 @@ public actor SuggestionService {
     
     private var destinations: Memory
     private var directions: Memory
+    /// What works best for how this person travels.
+    private var settings: TripHabits.Settings
+    private let settingsFile: URL
     
     init(directory: URL) {
+        self.settingsFile = directory.appendingPathComponent("habitSettings.json")
+        self.settings = (try? Data(contentsOf: self.settingsFile)).flatMap({ try? JSONDecoder().decode(TripHabits.Settings.self, from: $0) }) ?? TripHabits.Settings()
         let destinations = directory.appendingPathComponent("destinationChoices.json")
         let directions = directory.appendingPathComponent("directionChoices.json")
         // The first time, start from what earlier versions of Arrival learned. Their files are only read.
@@ -95,8 +100,38 @@ public actor SuggestionService {
         return chances.max(by: { ($0.value, $1.key) < ($1.value, $0.key) }).flatMap({ TrainDirection(rawValue: $0.key) })
     }
     
+    /// The trips someone is likely to take soon, soonest first. Empty until there are habits to go by.
+    public func forecast(from now: Date = .now, days: Int = 4) -> [TripForecast] {
+        return TripHabits(self.destinations.events, directions: self.directions.events, settings: self.settings).forecast(from: now, days: days)
+    }
+    
+    /// How good the forecasts for the days before today were. Every day only has to be reviewed once.
+    public func reviews(after last: Date?, now: Date = .now) -> [TripReview] {
+        return TripHabits.reviews(self.destinations.events, directions: self.directions.events, settings: self.settings, after: last, now: now, atMost: 13)
+    }
+    /// Learns from how good the forecasts were. Call after `reviews(after:)`, so that those are about what was really used.
+    /// Takes a moment, so nothing waits for it, and once a day is enough.
+    public func tune(now: Date = .now) async {
+        let events = self.destinations.events, directions = self.directions.events, current = self.settings
+        let tuned = await Task.detached(priority: .utility) {
+            TripHabits.tuned(events, directions: directions, current: current, now: now)
+        }.value
+        // Not if everything was reset in the meantime
+        guard !self.destinations.events.isEmpty, tuned != current else {
+            return
+        }
+        self.use(tuned)
+    }
+    private func use(_ settings: TripHabits.Settings) {
+        self.settings = settings
+        try? JSONEncoder().encode(settings).write(to: self.settingsFile, options: .atomic)
+    }
+    /// Goes up when forecasts are made differently.
+    public static let forecastVersion = TripHabits.version
+    
     public func resetDestinations() {
         self.destinations.replace([])
+        self.use(TripHabits.Settings())
     }
     public func resetDirections() {
         self.directions.replace([])
@@ -219,14 +254,7 @@ struct ChoiceClassifier {
 public extension Stop {
     /// The name to use where there isn't much room, such as "SFO Airport".
     var shortName: String {
-        switch self.stopId {
-        case "SFIA":
-            return "SFO Airport"
-        case "OAKL":
-            return "OAK Airport"
-        default:
-            return LiveNames.place(self.stopName)
-        }
+        return LiveNames.station(self.stopId, name: self.stopName)
     }
     /// What else people call it, such as "Bay Point" for "Pittsburg / Bay Point".
     var otherNames: [String] {

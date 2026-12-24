@@ -211,6 +211,33 @@ final class ArrivalCoreTests: XCTestCase {
         XCTAssertNil(found.delays[stops[2].id])
         XCTAssertEqual(found.skippedStops, [stops[2].id])
         XCTAssertEqual(found.cancelledTrips, [canceled.tripUpdate.trip.tripID])
+
+        // Its last stop has a number of its own, for this line only
+        let end = try XCTUnwrap(stops.last), line = try XCTUnwrap(Self.schedule.trips.byTripID(end.tripId).flatMap({ Self.schedule.routes.byRouteID($0.routeId)?.routeShortName }))
+        for (name, expected) in [(line, 89 + 20), ("None-N", 89)] {
+            XCTAssertTrue(manager.setCorrection(try JSONEncoder().encode(PredictionCorrection(all: table.all, stations: [PredictionCorrection.key(line: name, station: end.stopId): 20]))))
+            message.header.timestamp += 1
+            await manager.handleRTUpdate(message)
+            XCTAssertEqual(manager.recentRealtime?.delays[end.id]?.departure, TimeInterval(expected))
+            XCTAssertEqual(manager.recentRealtime?.delays[stops[1].id]?.departure, 89)
+        }
+        // And then this train does by itself, for as long as that's new
+        let time = Int(now.timeIntervalSince1970)
+        for (made, trip, expected) in [(time, end.tripId, 59 + 50), (time - 600, end.tripId, 89), (time, "other", 89)] {
+            XCTAssertTrue(manager.setLiveCorrections(try JSONEncoder().encode(LiveCorrections(time: made, trains: [trip: [end.stopId: 50]]))))
+            message.header.timestamp += 1
+            await manager.handleRTUpdate(message)
+            XCTAssertEqual(manager.recentRealtime?.delays[end.id]?.departure, TimeInterval(expected))
+            XCTAssertEqual(manager.recentRealtime?.delays[stops[1].id]?.departure, 89)
+        }
+        XCTAssertFalse(manager.setLiveCorrections(try JSONEncoder().encode(LiveCorrections(time: time, trains: [:]))))
+        XCTAssertFalse(manager.setLiveCorrections(Data("?".utf8)))
+        // Turned off for this build
+        manager.setLiveCorrections(try JSONEncoder().encode(LiveCorrections(time: time, trains: [end.tripId: [end.stopId: 50]])))
+        manager.setCorrection(try JSONEncoder().encode(PredictionCorrection.none))
+        message.header.timestamp += 1
+        await manager.handleRTUpdate(message)
+        XCTAssertEqual(manager.recentRealtime?.delays[end.id]?.departure, 59)
     }
 
     /// Some trains turn around at SFO. BART says when they get there and when they leave again, as one stop.
@@ -245,6 +272,57 @@ final class ArrivalCoreTests: XCTestCase {
         XCTAssertEqual(delays[stops[0].id], .init(arrival: 40, departure: 40))
         XCTAssertEqual(delays[stops[first].id], .init(arrival: 50, departure: 50))
         XCTAssertEqual(delays[stops[first + 1].id], .init(arrival: 70, departure: 70))
+    }
+
+    /// The schedule has two stops where they turn around, but people only stop there once, and leave from the second.
+    func testStopsOnceWhereTrainsTurnAround() async throws {
+        let manager = ArrivalDataManager(directory: directory, correctionFile: directory.appendingPathComponent("correction.json"))
+        await manager.loadData()
+        let (stops, first) = try XCTUnwrap(Self.schedule.trips.all.lazy.compactMap({ trip -> ([StopTime], Int)? in
+            guard let stops = Self.schedule.stopTimes.byTripID(trip.tripId), let first = stops.indices.dropLast(2).first(where: { stops[$0].stopId == "SFIA" && stops[$0 + 1].stopId == "SFIA" }), first > 0 else { return nil }
+            return (stops, first)
+        }).first)
+        let day = Date(timeIntervalSince1970: 1_798_056_000), trip = stops[0].tripId
+        let found = await manager.tripPlan(aboard: trip, on: day, from: stops[first - 1].stopId, to: stops[first + 2].stopId), ride = try XCTUnwrap(found)
+        guard case .ride(let step) = ride.steps[0] else {
+            return XCTFail("no ride")
+        }
+        XCTAssertEqual(step.intermediaryStopTimes, [stops[first].id])
+        let made = await manager.livePlan(for: ride), leg = try XCTUnwrap(made?.legs.first)
+        XCTAssertEqual(leg.stops.map(\.station), [stops[first - 1].stopId, "SFIA", stops[first + 2].stopId])
+        XCTAssertEqual(leg.stops[1].arrives, Int(Date(bartTime: stops[first].arrivalTime, on: day).timeIntervalSince1970))
+        XCTAssertEqual(leg.stops[1].departs, Int(Date(bartTime: stops[first + 1].departureTime, on: day).timeIntervalSince1970))
+
+        let airport = try XCTUnwrap(Self.schedule.stations.byStopID("SFIA")), later = Date.now + 3 * 24 * 60 * 60
+        let status = await manager.liveStation(airport, trains: [LiveRequest.Station.train(trip, on: later.bartServiceDay)])
+        XCTAssertEqual(status.trains.map(\.departs), [Int(Date(bartTime: stops[first + 1].departureTime, on: later).timeIntervalSince1970)])
+    }
+
+    /// BART's predictions leave out SFO for the trains that go on to Millbrae.
+    func testDelaysLastWhereBARTSaysNothing() async throws {
+        let manager = ArrivalDataManager(directory: directory, correctionFile: directory.appendingPathComponent("correction.json"))
+        await manager.loadData()
+        let whole = await manager.wholeSchedule(), schedule = try XCTUnwrap(whole)
+        let stops = try XCTUnwrap(Self.schedule.trips.all.lazy.compactMap({ Self.schedule.stopTimes.byTripID($0.tripId) }).first(where: { $0.count > 5 }))
+        let known = stops[1], unknown = stops[3]
+        XCTAssertTrue(manager.setRealtime(RealtimeUpdates(day: .now, delays: [known.id: .init(arrival: 280, departure: 300)], skippedStops: [stops[4].id]), madeAt: 100, for: schedule, onlyStation: nil))
+        let departure = await manager.departure(id: ArrivalDataManager.departureId(unknown.id, on: .now))
+        XCTAssertEqual(departure?.delay, 300)
+        // Nothing is known about it from before that
+        let before = await manager.departure(id: ArrivalDataManager.departureId(stops[0].id, on: .now))
+        XCTAssertEqual(before?.delay, 0)
+        let tomorrow = await manager.departure(id: ArrivalDataManager.departureId(unknown.id, on: .now + 24 * 60 * 60))
+        XCTAssertEqual(tomorrow?.delay, 0)
+        // A trip that starts there doesn't have the stop before to go by
+        func stop(_ stop: StopTime) -> LiveTripPlan.Stop {
+            .init(station: stop.stopId, name: stop.stopId, sequence: stop.stopSequence, arrives: Int(Date(bartTime: stop.arrivalTime, on: .now).timeIntervalSince1970), departs: Int(Date(bartTime: stop.departureTime, on: .now).timeIntervalSince1970))
+        }
+        func train(from first: StopTime) -> LiveTrain.Stop? {
+            let plan = LiveTripPlan(legs: [.init(trip: first.tripId, day: Date.now.bartServiceDay, destination: "", color: nil, stops: [stop(first), stop(stops[5])])])!
+            return manager.liveTrains(for: plan)[0]?.stops[first.stopId]
+        }
+        XCTAssertEqual(train(from: unknown)?.departs, stop(unknown).departs + 300)
+        XCTAssertEqual(train(from: stops[4])?.isSkipped, true)
     }
 
     func testUsesSavedPredictionsOffline() async throws {
@@ -452,6 +530,9 @@ final class ArrivalCoreTests: XCTestCase {
         let feed = GTFSFeedStore(directory: directory, feedURL: URL(string: "https://feed.test/gtfs.zip")!, session: StubBART.session)
         let manager = ArrivalDataManager(directory: directory, feed: feed)
         await manager.loadData()
+        // Background updates count on this being done
+        await manager.finishSaving()
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: folder.path).contains(where: { $0.hasPrefix("boards_") }))
         let lastDay = Date(timeIntervalSince1970: 4_102_430_400) // December 31, 2099, noon in the Bay Area
         let after = lastDay + 2 * 24 * 3600
 
@@ -465,10 +546,81 @@ final class ArrivalCoreTests: XCTestCase {
         StubBART.error = nil
         let same = await manager.scheduleProblem(at: after, now: after)
         XCTAssertEqual(same, .notReplaced(lastDay))
+        let checked = await manager.lastScheduleCheck()
+        XCTAssertEqual(try XCTUnwrap(checked).timeIntervalSinceNow, 0, accuracy: 60)
 
         XCTAssertEqual(SpokenAnswer.problem(.ended(lastDay)), "The BART schedule on this device ended December 31, and I couldn't download the new one. Check your connection and try again.")
         XCTAssertEqual(SpokenAnswer.problem(.notReplaced(lastDay)), "The BART schedule on this device ended December 31, and BART doesn't have a new one yet.")
         XCTAssertEqual(SpokenAnswer.problem(.tooFarAhead(lastDay)), "The BART schedule on this device only goes through December 31.")
+    }
+
+    func testLoadsTheNextScheduleWhenSomeoneLooksThatFar() async throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+        let noon = try XCTUnwrap(calendar.date(bySettingHour: 12, minute: 0, second: 0, of: .now))
+        func day(_ days: Int, hour: Int = 12) -> Date {
+            return calendar.date(bySettingHour: hour, minute: 0, second: 0, of: calendar.date(byAdding: .day, value: days, to: noon)!)!
+        }
+        // This one ends in five days, and the next one is there already
+        for (slot, trip, first, last) in [("current", "old", -30, 5), ("next", "new", 6, 90)] {
+            let folder = directory.appendingPathComponent(slot), from = day(first).bartServiceDay, to = day(last).bartServiceDay
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            for (name, text) in [
+                "agency.txt": "agency_id\nBART\n", "stops.txt": "stop_id,location_type\nROCK,0\nMCAR,0\n", "routes.txt": "route_id,route_type\n1,1\n",
+                "trips.txt": "route_id,service_id,trip_id\n1,\(slot),\(trip)\n",
+                "stop_times.txt": "trip_id,arrival_time,departure_time,stop_id,stop_sequence\n\(trip),10:00:00,10:00:00,ROCK,0\n\(trip),10:04:00,10:04:00,MCAR,1\n",
+                "calendar.txt": "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n\(slot),1,1,1,1,1,1,1,\(from),\(to)\n",
+                "arrival_feed.json": #"{"version":"\#(slot)","firstDay":"\#(from)","lastDay":"\#(to)"}"#
+            ] {
+                try Data(text.utf8).write(to: folder.appendingPathComponent(name))
+            }
+        }
+        func makeManager() async throws -> (ArrivalDataManager, Stop, Stop) {
+            let manager = ArrivalDataManager(directory: directory)
+            await manager.loadData()
+            return (manager, try XCTUnwrap(manager.stations.byStopID("ROCK")), try XCTUnwrap(manager.stations.byStopID("MCAR")))
+        }
+        func trips(_ manager: ArrivalDataManager, _ from: Stop, _ to: Stop, _ type: TripType, _ time: Date) async -> [String] {
+            return await manager.tripPlans(from: from, to: to, time: TripTime(type: type, time: time)).compactMap({
+                guard case .tripPlan(let plan) = $0.type else {
+                    return nil
+                }
+                return plan.connections[0].tripId
+            })
+        }
+        let (manager, from, to) = try await makeManager()
+        let before = await trips(manager, from, to, .leave, day(4, hour: 9)), lastDay = await trips(manager, from, to, .arrive, day(5))
+        XCTAssertEqual(before, ["old"])
+        XCTAssertEqual(lastDay.last, "old")
+        // Nobody needed it yet
+        let unknown = await manager.trip(tripId: "new")
+        XCTAssertNil(unknown)
+
+        // The night before, the first train is in the next one
+        let night = await trips(manager, from, to, .leave, day(5, hour: 20))
+        XCTAssertEqual(night.first, "new")
+        let known = await manager.trip(tripId: "new"), still = await manager.trip(tripId: "old")
+        XCTAssertNotNil(known)
+        XCTAssertNotNil(still)
+        let summary = await manager.scheduleSummary()
+        XCTAssertEqual(summary?.trips, 1)
+        let problem = await manager.scheduleProblem(at: day(30)), far = await manager.scheduleProblem(at: day(120))
+        XCTAssertNil(problem)
+        XCTAssertEqual(far, .tooFarAhead(day(90)))
+
+        // Several at once, and each of the other ways to get there
+        let (other, _, _) = try await makeManager()
+        async let leaving = trips(other, from, to, .leave, day(20, hour: 9))
+        async let arriving = trips(other, from, to, .arrive, day(20))
+        async let board = other.departures(from: from, at: day(20, hour: 9))
+        let found = await (leaving, arriving, board)
+        XCTAssertEqual(found.0, ["new"])
+        XCTAssertEqual(found.1.last, "new")
+        XCTAssertEqual(found.2.first?.time, day(20, hour: 10))
+        let id = try XCTUnwrap(found.2.first?.id)
+        let (saved, _, _) = try await makeManager()
+        let again = await saved.departure(id: id)
+        XCTAssertEqual(again?.time, day(20, hour: 10))
     }
 
     func testAnswersFromTheSchedule() async throws {
@@ -581,6 +733,213 @@ final class ArrivalCoreTests: XCTestCase {
         XCTAssertEqual(directionsLeft, 0)
     }
 
+    /// A time in the Bay Area in December 2026, when the 7th is a Monday.
+    private func december(_ day: Int, _ hour: Int, _ minute: Int = 0) -> Date {
+        return DateComponents(calendar: WidgetSnapshot.calendar, timeZone: WidgetSnapshot.calendar.timeZone, year: 2026, month: 12, day: day, hour: hour, minute: minute).date!
+    }
+
+    func testForecastsACommute() async throws {
+        let service = SuggestionService(directory: directory)
+        let nothing = await service.forecast(from: december(7, 12))
+        XCTAssertEqual(nothing, [])
+        // Two weeks of weekdays, not quite at the same time each day
+        for (index, day) in [7, 8, 9, 10, 11, 14, 15, 16, 17, 18].enumerated() {
+            await service.logDestination(from: "ROCK", to: "EMBR", date: december(day, 8, index % 3 * 10))
+            await service.logDestination(from: "EMBR", to: "ROCK", date: december(day, 17, 30))
+        }
+        // Looked up twice for one trip, and one that isn't a habit
+        await service.logDestination(from: "EMBR", to: "ROCK", date: december(18, 17, 40))
+        await service.logDestination(from: "ROCK", to: "ANTC", date: december(16, 12))
+
+        // Friday night: nothing at the weekend, and both trips on Monday
+        let friday = await service.forecast(from: december(18, 21)).filter({ $0.time > december(18, 21) })
+        XCTAssertEqual(friday.map(\.to), ["EMBR", "ROCK"])
+        XCTAssertEqual(friday[0].time.timeIntervalSince(december(21, 8, 10)), 0, accuracy: 5 * 60)
+        XCTAssertEqual(friday[1].time, december(21, 17, 30))
+        XCTAssertTrue(friday.allSatisfy({ $0.chance > 0.6 && $0.chance <= 1 }))
+
+        await service.resetDestinations()
+        let forgotten = await service.forecast(from: december(18, 21))
+        XCTAssertEqual(forgotten, [])
+    }
+
+    func testForecastsForgetOldHabits() {
+        func event(_ to: String, _ date: Date) -> SuggestionService.Event {
+            return .init(from: "ROCK", choice: to, date: date)
+        }
+        let now = december(21, 6)
+        let old = (100..<120).map({ event("EMBR", december(21, 8) - Double($0) * 24 * 60 * 60) })
+        let new = [14, 15, 16, 17, 18].map({ event("DBRK", december($0, 8)) })
+        XCTAssertEqual(TripHabits(old + new).forecast(from: now, days: 1).filter({ !$0.isReturn }).map(\.to), ["DBRK"])
+        // Once a week is a habit on that day only, and once is not a habit
+        let weekly = old + [1, 8, 15].map({ event("ANTC", december($0, 18)) })
+        XCTAssertEqual(TripHabits(weekly).forecast(from: now, days: 4).map(\.time), [december(22, 18)])
+        XCTAssertEqual(TripHabits([event("ANTC", december(15, 18))]).forecast(from: december(16, 6), days: 1), [])
+        // Trips after midnight are part of the day before
+        let late = [14, 15, 16, 17, 18].map({ event("DBRK", december($0 + 1, 0, 30)) })
+        XCTAssertEqual(TripHabits(late).forecast(from: december(21, 22), days: 1).map(\.time), [december(22, 0, 30)])
+    }
+
+    func testForecastsTheWayBack() {
+        func events(_ from: String, _ to: String, _ hour: Int, _ minute: Int = 0, days: [Int] = [14, 15, 16, 17, 18]) -> [SuggestionService.Event] {
+            return days.map({ .init(from: from, choice: to, date: december($0, hour, minute)) })
+        }
+        func returns(_ events: [SuggestionService.Event], _ directions: [SuggestionService.Event] = [], on day: Int = 21) -> [TripForecast] {
+            return TripHabits(events, directions: directions).forecast(from: december(day, 6), days: 1).filter(\.isReturn)
+        }
+        let there = events("ROCK", "EMBR", 8)
+        // After a day of work, if there is nothing else to go by
+        let guess = returns(there)
+        XCTAssertEqual(guess.map({ [$0.from, $0.to] }), [["EMBR", "ROCK"]])
+        XCTAssertEqual(guess.first?.time, december(21, 17))
+        // Better: when they were at the station, and best: when they looked it up once
+        let atStation = events("EMBR", "south", 18, 30, days: [16, 17])
+        XCTAssertEqual(returns(there, atStation).map(\.time), [december(21, 18, 30)])
+        XCTAssertEqual(returns(there + events("EMBR", "ROCK", 16, days: [15]), atStation).map(\.time), [december(21, 16)])
+        // Not when it is a habit already, or when they only look up the way home
+        XCTAssertEqual(returns(there + events("EMBR", "ROCK", 17)), [])
+        XCTAssertEqual(returns(events("EMBR", "ROCK", 17)), [])
+        // From the last stop of the day to where it started
+        XCTAssertEqual(returns(there + events("EMBR", "DBRK", 12)).map({ [$0.from, $0.to] }), [["DBRK", "ROCK"]])
+        // An outing at the weekend is shorter
+        XCTAssertEqual(returns(events("ROCK", "EMBR", 11, days: [5, 12, 19]), on: 26).map(\.time), [december(26, 15)])
+    }
+
+    func testReviewsForecasts() async {
+        let service = SuggestionService(directory: directory)
+        for day in [7, 8, 9, 10, 11, 14, 15, 16] {
+            await service.logDestination(from: "ROCK", to: "EMBR", date: december(day, 8))
+        }
+        // Thursday: the usual trip, the guessed way back, and somewhere new. Friday: only the usual one, at another time
+        await service.logDestination(from: "ROCK", to: "EMBR", date: december(17, 8, 20))
+        await service.logDestination(from: "EMBR", to: "ROCK", date: december(17, 17, 40))
+        await service.logDestination(from: "ROCK", to: "ANTC", date: december(17, 20))
+        await service.logDestination(from: "ROCK", to: "EMBR", date: december(18, 13))
+        let reviews = await service.reviews(after: december(16, 0), now: december(19, 9))
+        XCTAssertEqual(reviews.map(\.day), [december(17, 0), december(18, 0)])
+        XCTAssertEqual(reviews[0], TripReview(day: december(17, 0), first: 2, new: 1, used: 1, guessesUsed: 1))
+        XCTAssertEqual(reviews[1].missed, 1)
+        XCTAssertEqual([reviews[1].missedTime, reviews[1].missedUnsure, reviews[1].missedDay], [1, 0, 0])
+        XCTAssertNil(reviews[1].tuned)
+        XCTAssertEqual([reviews[1].first, reviews[1].used, reviews[1].unused], [0, 0, 1])
+        // Each day once, never today, and not the first one, which has nothing before it
+        let again = await service.reviews(after: december(18, 0), now: december(19, 9))
+        XCTAssertEqual(again, [])
+        let all = await service.reviews(after: nil, now: december(12, 9))
+        XCTAssertEqual(all.map(\.day), [8, 9, 10, 11].map({ december($0, 0) }))
+    }
+
+    /// One trip on each of the weekdays before December 21, at one of the times in turn.
+    private func weekdays(_ weeks: Int, at minutes: [Int]) -> [SuggestionService.Event] {
+        let days = (1...(weeks * 7)).reversed().map({ WidgetSnapshot.calendar.date(byAdding: .day, value: -$0, to: december(21, 0))! }).filter({ !WidgetSnapshot.calendar.isDateInWeekend($0) })
+        return days.enumerated().map({index, day in
+            let minute = minutes[index % minutes.count]
+            return .init(from: "ROCK", choice: "EMBR", date: WidgetSnapshot.calendar.date(bySettingHour: minute / 60, minute: minute % 60, second: 0, of: day)!)
+        })
+    }
+
+    func testTunesItself() async {
+        let now = december(21, 6), usual = TripHabits.Settings()
+        // Nothing to improve, and too little to go by
+        XCTAssertEqual(TripHabits.tuned(weekdays(8, at: [480, 490]), directions: [], current: usual, now: now), usual)
+        XCTAssertEqual(TripHabits.tuned(weekdays(1, at: [420, 600, 780]), directions: [], current: usual, now: now), usual)
+        // Someone who leaves at very different times, and not the same one on each weekday
+        let loose = weekdays(8, at: [420, 600, 780])
+        let tuned = TripHabits.tuned(loose, directions: [], current: usual, now: now)
+        XCTAssertNotEqual(tuned, usual)
+        func score(_ settings: TripHabits.Settings) -> Double {
+            return TripHabits.reviews(loose, directions: [], settings: settings, after: nil, now: now, atMost: 42).reduce(0, { $0 + $1.score })
+        }
+        XCTAssertGreaterThanOrEqual(score(tuned), score(usual) + 3)
+        // Goes back once there is no reason for it
+        XCTAssertEqual(TripHabits.tuned(weekdays(8, at: [480]), directions: [], current: tuned, now: now), usual)
+
+        // Kept, but not after a reset
+        let service = SuggestionService(directory: directory)
+        for event in loose {
+            await service.logDestination(from: event.from, to: event.choice, date: event.date)
+        }
+        await service.tune(now: now)
+        let reviews = await SuggestionService(directory: directory).reviews(after: nil, now: now)
+        XCTAssertTrue(reviews.allSatisfy({ $0.tuned != nil }))
+        await service.resetDestinations()
+        await service.logDestination(from: "ROCK", to: "EMBR", date: december(17, 8))
+        let afterReset = await service.reviews(after: nil, now: now)
+        XCTAssertFalse(afterReset.isEmpty)
+        XCTAssertTrue(afterReset.allSatisfy({ $0.tuned == nil }))
+    }
+
+    func testForecastsBetweenTwoTimes() {
+        // Between them, there is no trip close by to say what the usual time is
+        for gap in stride(from: 100, through: 240, by: 10) {
+            for spread in [45.0, 75.0] {
+                let forecasts = TripHabits(weekdays(6, at: [480, 480 + gap]), settings: .init(spread: spread, least: 0.15)).forecast(from: december(21, 6), days: 1)
+                XCTAssertFalse(forecasts.isEmpty)
+            }
+        }
+    }
+
+    func testWidgetsShowTheChosenDirection() {
+        let now = december(21, 8)
+        func train(_ direction: String, _ minutes: Double) -> WidgetSnapshot.Train {
+            return .init(destination: direction, color: nil, departs: .init(scheduled: now + minutes * 60, delay: 0, isLive: false), direction: direction)
+        }
+        var snapshot = WidgetSnapshot(made: now, station: .init(id: "ROCK", name: "Rockridge", direction: "Southbound", trains: [train("Northbound", 3), train("Southbound", 5), train("Northbound", 9)]))
+        XCTAssertEqual(snapshot.trains(at: now).map(\.destination), ["Southbound"])
+        snapshot.station?.direction = nil
+        XCTAssertEqual(snapshot.trains(at: now).count, 3)
+        snapshot.station?.direction = "Northbound"
+        XCTAssertEqual(snapshot.trains(at: now + 4 * 60).count, 1)
+    }
+
+    func testWidgetLinksSayWhereTheyAreFrom() {
+        let link = LiveLink.station("ROCK", to: "EMBR", tapped: [.widgetTrip, .widgetReturn])
+        XCTAssertEqual(link.absoluteString, "arrival://station/ROCK?to=EMBR&tapped=widget.trip&tapped=widget.return")
+        XCTAssertEqual(LiveLink.tapped(link), [.widgetTrip, .widgetReturn])
+        XCTAssertEqual(link.lastPathComponent, "ROCK")
+        // Live Activities aren't counted, and nothing else can be counted this way
+        XCTAssertEqual(LiveLink.station("ROCK", to: nil).absoluteString, "arrival://station/ROCK")
+        XCTAssertEqual(LiveLink.tapped(LiveLink.station("ROCK", to: "EMBR")), [])
+        XCTAssertEqual(LiveLink.tapped(URL(string: "arrival://station/ROCK?tapped=trip.start")!), [])
+    }
+
+    func testWidgetsFollowTheClock() throws {
+        let usual = december(21, 8)
+        func time(_ minutes: Double, late: Double = 0) -> WidgetSnapshot.Time {
+            return .init(scheduled: usual + minutes * 60, delay: late * 60, isLive: late > 0)
+        }
+        func trip(_ to: String, at hours: Double, chance: Double) -> WidgetSnapshot.Trip {
+            return .init(from: "ROCK", to: to, fromName: "Rockridge", toName: to, usual: usual + hours * 60 * 60, chance: chance, starts: usual + (hours - 1.5) * 60 * 60, ends: usual + (hours + 0.75) * 60 * 60, journeys: [-15, 0, 15, 30, 60].map({
+                .init(departs: time(hours * 60 + $0, late: 5), arrives: time(hours * 60 + $0 + 20, late: 5), destination: "SFO Airport", color: nil, changes: [])
+            }))
+        }
+        let made = usual - 20 * 60
+        let snapshot = WidgetSnapshot(made: made, trips: [trip("EMBR", at: 0, chance: 0.5), trip("DBRK", at: 0.5, chance: 0.9), trip("ANTC", at: 10, chance: 1)], alerts: ["Delays"])
+        // The likeliest around now, then the next one
+        XCTAssertEqual(snapshot.trips(at: made).map(\.to), ["DBRK", "EMBR", "ANTC"])
+        XCTAssertEqual(snapshot.trips(at: usual + 2 * 60 * 60).map(\.to), ["ANTC"])
+        XCTAssertEqual(snapshot.trips(at: usual + 11 * 60 * 60), [])
+        // Delays count while they are recent
+        let first = snapshot.trips[0].journeys[1]
+        XCTAssertEqual(snapshot.time(first.departs, at: made), usual + 5 * 60)
+        XCTAssertTrue(snapshot.isLive(first.departs, at: made + 60))
+        XCTAssertFalse(snapshot.isLive(first.departs, at: made + 6 * 60))
+        XCTAssertEqual(snapshot.time(first.departs, at: made + 31 * 60), usual)
+        XCTAssertEqual(snapshot.alerts(at: made + 2 * 60 * 60), [])
+        // Long before a trip, around when they usually leave rather than the first one
+        XCTAssertEqual(snapshot.suggested(for: snapshot.trips[2], at: made).first?.departs.scheduled, usual + 10 * 60 * 60)
+        let changes = snapshot.changes(from: made)
+        XCTAssertEqual(changes, changes.sorted())
+        XCTAssertEqual(changes.first, made)
+        XCTAssertLessThanOrEqual(changes.count, 81)
+        XCTAssertTrue(changes.contains(usual + 5 * 60))
+        XCTAssertEqual(WidgetSnapshot.day(of: december(22, 8), at: made), "Tomorrow")
+        XCTAssertEqual(WidgetSnapshot.day(of: december(24, 8), at: made), "Thursday")
+        XCTAssertEqual(WidgetSnapshot.shortDay(of: december(22, 8), at: made), "Tue")
+        XCTAssertNil(WidgetSnapshot.day(of: usual, at: made))
+        XCTAssertEqual(try JSONDecoder().decode(WidgetSnapshot.self, from: JSONEncoder().encode(snapshot)), snapshot)
+    }
+
     func testTripStepsIncludeTheAntiochChange() async throws {
         let core = ArrivalGTFSCore(db: Self.schedule)
         let noon = Date(timeIntervalSince1970: 1_798_056_000) // December 23, 2026, noon in the Bay Area
@@ -649,6 +1008,31 @@ final class ArrivalCoreTests: XCTestCase {
             }
             XCTAssertEqual(!timed.isEmpty, isTimed, "\(from) to \(to)")
         }
+    }
+
+    /// Trips on a train someone picked, to one of its stops.
+    func testTripsOnOneTrain() async throws {
+        StubBART.error = .notConnectedToInternet
+        defer { StubBART.error = nil }
+        let manager = ArrivalDataManager(directory: directory.appendingPathComponent("Schedule"), realtime: RTManager(directory: directory.appendingPathComponent("Live"), session: StubBART.session))
+        try await manager.prepare()
+        await manager.loadData()
+        let run = try await { () async throws -> LiveRun in
+            let runs = await manager.liveRuns(from: "ROCK")
+            return try XCTUnwrap(runs.first(where: { $0.leg.stops.count > 3 }))
+        }()
+        let day = Date(timeIntervalSince1970: TimeInterval(run.leg.from.departs))
+        for stop in run.leg.stops.dropFirst() {
+            let found = await manager.tripPlan(aboard: run.leg.trip, on: day, from: "ROCK", to: stop.station), trip = try XCTUnwrap(found, stop.station)
+            let live = await manager.livePlan(for: trip), plan = try XCTUnwrap(live)
+            XCTAssertEqual([plan.from.station, plan.to.station], ["ROCK", stop.station])
+            // Trains to Antioch count as two, but nobody has to find another one
+            XCTAssertTrue(plan.legs.allSatisfy({ $0.trip == run.leg.trip }))
+            XCTAssertEqual([plan.from.departs, plan.to.arrives], [run.leg.from.departs, stop.arrives])
+        }
+        // Not somewhere this train doesn't go
+        let elsewhere = await manager.tripPlan(aboard: run.leg.trip, on: day, from: "ROCK", to: "DUBL")
+        XCTAssertNil(elsewhere)
     }
 
     func testExtraTransferTimeSetting() async throws {
@@ -857,5 +1241,60 @@ final class ArrivalCoreTests: XCTestCase {
         XCTAssertNil(alert("Delay", to: 900))
         XCTAssertNil(alert("No delays reported."))
         XCTAssertNil(alert(" "))
+    }
+}
+
+/// What the phone and the watch tell each other.
+final class WatchMessagesTests: XCTestCase {
+    private func trip(boarded: Bool = false) -> WatchTrip {
+        func stop(_ id: String, _ at: Int, _ sequence: Int) -> LiveTripPlan.Stop {
+            return .init(station: id, name: id, sequence: sequence, arrives: at, departs: at)
+        }
+        let plan = LiveTripPlan(legs: [
+            .init(trip: "1", day: "20261224", destination: "SFO Airport", color: "FFFF33", stops: [stop("ROCK", 1000, 0), stop("MCAR", 1300, 1), stop("EMBR", 1900, 2)]),
+            .init(trip: "2", day: "20261224", destination: "Millbrae", color: "FF0000", stops: [stop("EMBR", 2300, 0), stop("DALY", 3000, 1)])
+        ])!
+        return WatchTrip(id: 500, plan: boarded ? plan.boarding(0) : plan, trains: [nil, nil])
+    }
+    private func state(_ made: Double) -> WatchState {
+        return WatchState(made: made, trip: self.trip(), notice: .init(title: "a", body: "b", time: 1), stations: [.init(id: "ROCK", name: "Rockridge", place: .init(latitude: 37.8, longitude: -122.2))], station: "ROCK", channel: .development)
+    }
+    func testRoundTrips() {
+        let reply = WatchReply(state: self.state(5), board: .init(station: "ROCK", made: 5, north: .init(trains: []), south: .init(trains: [])))
+        XCTAssertEqual(WatchCoding.unpack(WatchReply.self, from: WatchCoding.pack(reply)), reply)
+        for request in [WatchRequest.state, .board(station: "ROCK"), .end(trip: 5), .answer(.init(trip: 1, leg: 0, train: "1", isOnTrain: true, time: 5))] {
+            XCTAssertEqual(WatchCoding.unpack(WatchRequest.self, from: WatchCoding.pack(request)), request)
+        }
+        XCTAssertNil(WatchCoding.unpack(WatchRequest.self, from: ["other": 1]))
+    }
+    func testOnlyNewerReplaces() {
+        XCTAssertTrue(self.state(1).isNewer(than: nil))
+        XCTAssertTrue(self.state(2).isNewer(than: self.state(1)))
+        XCTAssertFalse(self.state(1).isNewer(than: self.state(1)))
+        XCTAssertFalse(self.state(1).isNewer(than: self.state(2)))
+    }
+    func testOldAnswersDoNothing() {
+        func answer(trip: Int = 500, leg: Int = 0, train: String = "1", time: Double = 1010) -> WatchAnswer {
+            return .init(trip: trip, leg: leg, train: train, isOnTrain: true, time: time)
+        }
+        XCTAssertTrue(answer().isStillGood(for: self.trip(), at: 1020))
+        XCTAssertFalse(answer(trip: 400).isStillGood(for: self.trip(), at: 1020))
+        // They were put on another train meanwhile
+        XCTAssertFalse(answer(train: "9").isStillGood(for: self.trip(), at: 1020))
+        XCTAssertFalse(answer().isStillGood(for: self.trip(), at: 1700))
+        // Already waiting for the next train
+        XCTAssertFalse(answer(time: 1950).isStillGood(for: self.trip(), at: 2000))
+        XCTAssertFalse(answer(leg: 1, train: "2", time: 3090).isStillGood(for: self.trip(), at: 3100))
+    }
+    func testKeepsPredictionsWithoutNewOnes() {
+        let live = LiveTrain(stops: ["MCAR": .init(arrives: 1420, departs: 1420, isLive: true), "EMBR": .init(arrives: 2020, isLive: true)], asOf: 1100)
+        let trip = self.trip(boarded: true).updated(with: [live, nil], at: 1100)
+        XCTAssertEqual(trip.status(at: 1110).arrives, 2020)
+        XCTAssertTrue(trip.status(at: 1110).isLive)
+        let later = trip.updated(with: [nil, nil], at: 1500)
+        XCTAssertEqual(later.status(at: 1500).arrives, 2020)
+        XCTAssertFalse(later.status(at: 1500).isLive)
+        // For another number of trains, such as from before the trip changed
+        XCTAssertEqual(trip.updated(with: [nil], at: 1500), trip)
     }
 }

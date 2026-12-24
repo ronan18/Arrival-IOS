@@ -38,6 +38,15 @@ public class ArrivalDataManager {
     private var boardStation: String? = nil
     private var waitingForSchedule: [CheckedContinuation<Void, Never>] = []
     private var scheduleLoad: Task<Void, Never>? = nil
+    /// The schedule that comes after this one, if BART has published it already. Its trains are only added to the schedule in
+    /// use once someone needs them, because most people never look that far ahead.
+    private var nextSchedule: GTFSFeedStore.Next? = nil
+    /// The one whose trains were added.
+    private var addedSchedule: GTFSFeedStore.Next? = nil
+    private var nextLoad: Task<Void, Never>? = nil
+    /// How much there is in the schedule in use, without the next one.
+    private var scheduleSize = (stations: 0, routes: 0, trips: 0, stopTimes: 0)
+    private var boardsSave: Task<Void, Never>? = nil
     /// The only station the predictions in use were matched with, or nil if it was the whole schedule.
     private var realtimeStation: String? = nil
     /// Whether all but one station's trains could still be missing, so that finding nothing about a train means nothing.
@@ -78,6 +87,29 @@ public class ArrivalDataManager {
         return true
     }
     
+    /// What to add for each train right now, by how it's going. Never kept, since it's only good for a few minutes.
+    private var currentLiveCorrections: LiveCorrections? = nil
+    /// Used from the next predictions on.
+    /// - Returns: whether the server has any. It doesn't while it goes by `correction` alone.
+    @discardableResult
+    public func setLiveCorrections(_ data: Data) -> Bool {
+        let found = try? JSONDecoder().decode(LiveCorrections.self, from: data)
+        self.scheduleLock.withLock {
+            self.currentLiveCorrections = found
+        }
+        return found?.trains.isEmpty == false
+    }
+    /// - Parameter date: when BART made the predictions they are for.
+    private func liveCorrections(at date: Date) -> [String: [String: Int]] {
+        return self.scheduleLock.withLock {
+            // Turned off for this kind of build
+            guard let live = self.currentLiveCorrections, self.currentCorrection != .none, abs(Int(date.timeIntervalSince1970) - live.time) < LiveCorrections.lasts else {
+                return [:]
+            }
+            return live.trains
+        }
+    }
+    
     /// Predictions soon stop being live, but a late train is usually still late a while after. Older than that, they
     /// are worse than none.
     var recentRealtime: RealtimeUpdates? {
@@ -90,6 +122,17 @@ public class ArrivalDataManager {
     /// How late a train is expected to be at one of its stops. BART only predicts today's trains.
     func delay(of stopTimeId: String, on serviceDay: Date) -> RealtimeUpdates.Delay? {
         return serviceDay.isInCurrentServiceDay ? self.recentRealtime?.delays[stopTimeId] : nil
+    }
+    /// The same, but goes by the stop before if BART says nothing about this one. It never does for SFO on the trains that go on to
+    /// Millbrae, for example. Station boards and trip plans do this too.
+    func expectedDelay(of stopTimeId: String, trip: String, on serviceDay: Date) -> RealtimeUpdates.Delay? {
+        if let known = self.delay(of: stopTimeId, on: serviceDay) {
+            return known
+        }
+        guard serviceDay.isInCurrentServiceDay, let realtime = self.recentRealtime, let stops = self.schedule?.db.stopTimes.byTripID(trip), let index = stops.firstIndex(where: { $0.id == stopTimeId }) else {
+            return nil
+        }
+        return stops[..<index].reversed().lazy.compactMap({ realtime.delays[$0.id] }).first.map({ .init(arrival: $0.departure, departure: $0.departure) })
     }
     /// The platforms trains are really using, by stop time. BART only lists them for today's trains.
     private var currentPlatforms: [String: String] = [:]
@@ -196,7 +239,8 @@ public class ArrivalDataManager {
         })
     }
     /// - Parameter station: the only station whose trains are in it, or nil if it is the whole schedule.
-    private func setSchedule(_ db: GTFSDB, onlyFor station: String? = nil) async {
+    /// - Parameter added: the next schedule, if its trains are in it too, and `base` is the schedule they were added to.
+    private func setSchedule(_ db: GTFSDB, onlyFor station: String? = nil, with added: GTFSFeedStore.Next? = nil, addedTo base: ArrivalGTFSCore? = nil) async {
         let schedule = ArrivalGTFSCore(db: db)
         // Enough to fill the screen when only one direction is shown
         schedule.defaultResultLength = 30
@@ -205,8 +249,16 @@ public class ArrivalDataManager {
             if (station != nil && self.currentSchedule != nil && self.boardStation == nil) {
                 return ([], nil)
             }
+            // It was updated in the meantime
+            if (base != nil && self.currentSchedule !== base) {
+                return ([], nil)
+            }
             self.currentSchedule = schedule
             self.boardStation = station
+            self.addedSchedule = added
+            if (added == nil) {
+                self.scheduleSize = (db.stations.all.count, db.routes.all.count, db.trips.all.count, db.stopTimes.all.count)
+            }
             let waiting = station == nil ? self.waitingForSchedule : []
             if (station == nil) {
                 self.waitingForSchedule = []
@@ -239,6 +291,71 @@ public class ArrivalDataManager {
         })
         return self.schedule
     }
+    /// The whole schedule, along with the next one if that has started by some time.
+    func wholeSchedule(until time: Date) async -> ArrivalGTFSCore? {
+        var schedule = await self.wholeSchedule()
+        while (self.needsNextSchedule(until: time)) {
+            await self.addNextSchedule()
+            schedule = await self.wholeSchedule()
+        }
+        return schedule
+    }
+    private func needsNextSchedule(until time: Date) -> Bool {
+        return self.scheduleLock.withLock {
+            guard let next = self.nextSchedule else {
+                return false
+            }
+            return time >= next.start && self.addedSchedule != next
+        }
+    }
+    /// Only does so once at a time, so anything that needs it can call this.
+    private func addNextSchedule() async {
+        let load: Task<Void, Never> = self.scheduleLock.withLock {
+            if let load = self.nextLoad {
+                return load
+            }
+            let load = Task {
+                let (base, next) = self.scheduleLock.withLock { (self.currentSchedule, self.nextSchedule) }
+                if let base = base, let next = next, let db = await self.feed.addingNext(to: base.db) {
+                    await self.setSchedule(db, with: next, addedTo: base)
+                } else {
+                    // Can't be read, so there's nothing to wait for
+                    self.scheduleLock.withLock {
+                        if (self.nextSchedule == next) {
+                            self.nextSchedule = nil
+                        }
+                    }
+                }
+                self.scheduleLock.withLock {
+                    self.nextLoad = nil
+                }
+            }
+            self.nextLoad = load
+            return load
+        }
+        await load.value
+    }
+    /// Finds out whether there is a next schedule, without loading it.
+    private func findNextSchedule() async {
+        let next = await self.feed.next()
+        self.scheduleLock.withLock {
+            self.nextSchedule = next
+        }
+    }
+    /// Looks for trains, and only in the next schedule too if that could have some.
+    /// - Parameter time: when to look from.
+    /// - Parameter search: finds nothing if there are no trains.
+    private func search<Found>(from time: Date, _ search: (ArrivalGTFSCore) async -> [Found]) async -> [Found] {
+        // The first few hours are what a search goes through before it looks any further
+        guard let schedule = await self.wholeSchedule(until: time + 4 * 60 * 60) else {
+            return []
+        }
+        let found = await search(schedule)
+        guard found.isEmpty, let longer = await self.wholeSchedule(until: time + 36 * 60 * 60), longer !== schedule else {
+            return found
+        }
+        return await search(longer)
+    }
     /// Loads only one station's trains, to have something to show while `loadData()` does the rest.
     /// - Parameter station: picks one of the stations.
     /// - Returns: that station, or nil if this isn't possible yet, such as the first time the app opens.
@@ -266,26 +383,44 @@ public class ArrivalDataManager {
     }
     private func loadSchedule() async {
         let db = await self.feed.load()
+        await self.findNextSchedule()
         await self.setSchedule(db)
         self.saveBoards(db)
         print("init with", self.stations.all.count)
     }
     /// Gets ready for `loadBoard(for:)` the next time the app opens.
     private func saveBoards(_ db: GTFSDB) {
-        Task(priority: .utility) {
+        let save = Task(priority: .utility) {
             do {
                 try await self.feed.saveBoards(for: db)
             } catch {
                 print("error saving boards", error)
             }
         }
+        self.scheduleLock.withLock {
+            self.boardsSave = save
+        }
+    }
+    /// Waits until everything about the schedule is saved, for when the app only runs for a short time.
+    public func finishSaving() async {
+        await self.scheduleLock.withLock({ self.boardsSave })?.value
+    }
+    /// When BART was last successfully asked for a new schedule.
+    public func lastScheduleCheck() async -> Date? {
+        return await self.feed.status()?.lastChecked
     }
     /// Downloads BART's latest schedule if there is a new one. Checks at most once an hour, so it can be called often.
     /// - Parameter force: check now, even if it was checked in the last hour.
     /// - Parameter onStage: called as the update moves along, from any thread.
     /// - Returns: whether the schedule in use changed.
     public func checkForUpdates(force: Bool = false, onStage: @escaping @Sendable (GTFSUpdateStage) -> Void) async throws -> Bool {
-        guard let db = try await self.feed.update(force: force, onStage: onStage) else {
+        let updated = try await self.feed.update(force: force, onStage: onStage)
+        await self.findNextSchedule()
+        guard let db = updated else {
+            // BART published the next one again after it was added, so start over without the old one
+            if (self.scheduleLock.withLock({ self.addedSchedule != nil && self.addedSchedule != self.nextSchedule })) {
+                await self.setSchedule(await self.feed.load())
+            }
             return false
         }
         await self.setSchedule(db)
@@ -295,10 +430,11 @@ public class ArrivalDataManager {
     }
     /// What is stored on this device.
     public func scheduleSummary() async -> ScheduleSummary? {
-        guard let db = await self.wholeSchedule()?.db, let status = await self.feed.status() else {
+        guard await self.wholeSchedule() != nil, let status = await self.feed.status() else {
             return nil
         }
-        return ScheduleSummary(status: status, stations: db.stations.all.count, routes: db.routes.all.count, trips: db.trips.all.count, stopTimes: db.stopTimes.all.count)
+        let size = self.scheduleLock.withLock { self.scheduleSize }
+        return ScheduleSummary(status: status, stations: size.stations, routes: size.routes, trips: size.trips, stopTimes: size.stopTimes)
     }
     
     /// BART's color for a line, available right away.
@@ -316,16 +452,19 @@ public class ArrivalDataManager {
     }
     
     public func trains(from station: Stop, at: Date) async -> [Arrival] {
-        let isLoaded = self.scheduleLock.withLock { self.boardStation == station.stopId }
-        guard let schedule = isLoaded ? self.schedule : await self.wholeSchedule() else {
-            return []
-        }
-        return await schedule.arrivals(for: station, at: at, realtime: self.recentRealtime).compactMap {time in
-            guard let trip = schedule.db.trips.byTripID(time.tripId), let route = schedule.db.routes.byRouteID(trip.routeId) else {
-                return nil
+        func trains(in schedule: ArrivalGTFSCore) async -> [Arrival] {
+            return await schedule.arrivals(for: station, at: at, realtime: self.recentRealtime).compactMap {time in
+                guard let trip = schedule.db.trips.byTripID(time.tripId), let route = schedule.db.routes.byRouteID(trip.routeId) else {
+                    return nil
+                }
+                return Arrival(type: .train(.init(stopTime: time, trip: trip, route: route)))
             }
-            return Arrival(type: .train(.init(stopTime: time, trip: trip, route: route)))
         }
+        // Something to show while the rest loads
+        if let board = self.scheduleLock.withLock({ self.boardStation == station.stopId ? self.currentSchedule : nil }) {
+            return await trains(in: board)
+        }
+        return await self.search(from: at, trains)
     }
     /// The setting for how many more minutes someone wants to get to another platform, except across the same island.
     public static let extraTransferMinutesKey = "extraTransferMinutes"
@@ -334,18 +473,16 @@ public class ArrivalDataManager {
         return TimeInterval(max(0, UserDefaults.standard.integer(forKey: Self.extraTransferMinutesKey)) * 60)
     }
     public func tripPlans(from: Stop, to: Stop, time: TripTime, count: Int = 5) async -> [Arrival] {
-        guard let schedule = await self.wholeSchedule() else {
-            return []
-        }
         let paths: [[Connection]]
         let realtime = self.recentRealtime, extra = self.extraTimeToChange
         switch time.type {
         case .now:
-            paths = await schedule.findPaths(from: from, to: to, at: .now, count: count, realtime: realtime, extraTimeToChange: extra)
+            paths = await self.search(from: .now, { await $0.findPaths(from: from, to: to, at: .now, count: count, realtime: realtime, extraTimeToChange: extra) })
         case .leave:
-            paths = await schedule.findPaths(from: from, to: to, at: max(time.time, .now), count: count, realtime: realtime, extraTimeToChange: extra)
+            let start = max(time.time, .now)
+            paths = await self.search(from: start, { await $0.findPaths(from: from, to: to, at: start, count: count, realtime: realtime, extraTimeToChange: extra) })
         case .arrive:
-            paths = await schedule.findPaths(from: from, to: to, arriveBy: time.time, count: count, realtime: realtime, extraTimeToChange: extra)
+            paths = await self.wholeSchedule(until: time.time)?.findPaths(from: from, to: to, arriveBy: time.time, count: count, realtime: realtime, extraTimeToChange: extra) ?? []
         }
         return paths.compactMap {connections in
             guard connections.count > 0 else {
@@ -353,6 +490,11 @@ public class ArrivalDataManager {
             }
             return Arrival(type: .tripPlan(.init(connections: connections)))
         }
+    }
+    /// Makes sure that the trains of a day can be looked up by id, for ones that were saved before the app opened.
+    /// - Parameter day: noon on that day of service.
+    func loadTrains(on day: Date) async {
+        _ = await self.wholeSchedule(until: day)
     }
     public func trip(tripId: String) async -> Trip? {
         return await self.wholeSchedule()?.db.trips.byTripID(tripId)
@@ -389,9 +531,9 @@ public class ArrivalDataManager {
     }
     
     /// How much to add to a delay, in seconds.
-    private static func correct(_ published: String, late delay: Int32, on day: Date, with correction: PredictionCorrection, line: String?) -> Int32 {
+    private static func correct(_ published: String, late delay: Int32, on day: Date, at station: String, with train: inout CorrectedTrain) -> Int32 {
         let ahead = Date(bartTime: published, on: day).timeIntervalSince(day) + TimeInterval(delay)
-        return Int32(correction.seconds(ahead: Int(ahead), line: line))
+        return Int32(train.seconds(ahead: Int(ahead), station: station))
     }
     
      func handleRTUpdate(_ feedMessage: TransitRealtime_FeedMessage) async {
@@ -416,7 +558,7 @@ public class ArrivalDataManager {
          var rtStopTimes: [String: StopTimeUpdate] = [:]
          var platforms: [String: String] = [:]
          var updates = RealtimeUpdates(day: predicted)
-         let correction = self.correction
+         let correction = self.correction, own = self.liveCorrections(at: predicted)
          let tripUpdates = feedMessage.entity.filter({ $0.hasTripUpdate }).map({ $0.tripUpdate })
          let isScheduled = {(update: TransitRealtime_TripUpdate) in schedule.db.trips.byTripID(update.trip.tripID) != nil }
          // Scheduled trips first, since what BART says about those is certain
@@ -431,6 +573,7 @@ public class ArrivalDataManager {
                continue
            }
            let line = schedule.db.routes.byRouteID(trip.routeId)?.routeShortName
+           var train = CorrectedTrain(correction, line: line, own: own[update.trip.tripID])
            let trainType = TrainType(rawValue: update.vehicle.label) ?? .unknown
            
            // BART identifies updates by trip and platform, without a stop sequence
@@ -469,8 +612,8 @@ public class ArrivalDataManager {
                }
                // Not where a train starts, or for the Antioch trains: see `PredictionCorrection`. The server does the same
                if (known != nil && stopTime.stopSequence > 0) {
-                   arrival += Self.correct(stopTime.arrivalTime, late: arrival, on: predicted, with: correction, line: line)
-                   departure += Self.correct((last ?? stopTime).departureTime, late: departure, on: predicted, with: correction, line: line)
+                   arrival += Self.correct(stopTime.arrivalTime, late: arrival, on: predicted, at: stopTime.stopId, with: &train)
+                   departure += Self.correct((last ?? stopTime).departureTime, late: departure, on: predicted, at: stopTime.stopId, with: &train)
                }
                func use(_ id: String, arrival: Int32, departure: Int32) {
                    platforms[id] = stopTimeUpdate.stopID
@@ -645,7 +788,7 @@ public struct TripPlan: Identifiable {
             if let arrived = arrived {
                 steps.append(.tranfer(.init(station: ride[0].startStation, duration: ride[0].expectedStartTime.timeIntervalSince(arrived.expectedEndTime), isConnector: arrived.tripId == ride[0].tripId)))
             }
-            steps.append(.ride(TripPlanRide(startStopTime: ride[0].startStopTimeId, intermediaryStopTimes: ride.dropFirst().map({$0.startStopTimeId}), endStopTime: ride.last!.endStopTimeId, trip: ride[0].tripId, serviceDay: ride[0].serviceDay)))
+            steps.append(.ride(TripPlanRide(startStopTime: ride[0].startStopTimeId, intermediaryStopTimes: zip(ride, ride.dropFirst()).filter({ $0.startStation != $1.startStation }).map({ $1.startStopTimeId }), endStopTime: ride.last!.endStopTimeId, trip: ride[0].tripId, serviceDay: ride[0].serviceDay)))
             arrived = ride.last
         }
         self.steps = steps

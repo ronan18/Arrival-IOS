@@ -264,6 +264,9 @@ private struct TripBar: View {
                             }
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
+                    if (!self.hasArrived) {
+                        TripShareButton()
+                    }
                     Button(action: {
                         withAnimation {
                             self.trip.isShowing = false
@@ -410,7 +413,7 @@ struct TripProgressBar: View {
 
 /// What there is between two trains: how long, and where to go. Stands out when there's hardly any time, so that someone knows
 /// before they get off.
-private struct TripChangeText: View {
+struct TripChangeText: View {
     let leg: LiveTripPlan.Leg
     let connection: LiveTripStatus.Connection
     /// - Parameter station: whether to say where. The trains before and after this say so too.
@@ -466,7 +469,7 @@ extension ActiveTrip.Backup {
 
 /// The card around a train's step, with its line's color down the side like in the trip's details, or all the way around for
 /// the current one.
-private struct TripStepCard: ViewModifier {
+struct TripStepCard: ViewModifier {
     let color: Color
     /// Whether the whole card has the line's color.
     var isLit = false
@@ -482,7 +485,7 @@ private struct TripStepCard: ViewModifier {
 }
 
 /// A train that someone is done with, in gray. Its stops are there to look back at.
-private struct TripDoneStep: View {
+struct TripDoneStep: View {
     let leg: LiveTripPlan.Leg
     let visits: [LiveTripPlan.Visit]
     @State var expanded = false
@@ -567,11 +570,11 @@ private struct TripArrivedStep: View {
 }
 
 /// A train to change to later on. Its stops are there to look at, but don't take up space until then.
-private struct TripLaterStep: View {
+struct TripLaterStep: View {
     let leg: LiveTripPlan.Leg
     let visits: [LiveTripPlan.Visit]
     /// The next train after this one, if this one could be missed.
-    let backup: ActiveTrip.Backup?
+    var backup: ActiveTrip.Backup? = nil
     @State var expanded = false
     var body: some View {
         let between = 1..<(self.leg.stops.count - 1)
@@ -739,7 +742,7 @@ private struct TripCurrentStep: View {
     }
     private func detail(at now: Int) -> String {
         guard !self.isRiding else {
-            return TripWords.until(self.status.target, at: now)
+            return self.status.isArriving == true ? "arriving now" : TripWords.until(self.status.target, at: now)
         }
         var parts: [String] = []
         if let place = self.status.connection?.place ?? self.status.platform.map({ "platform \($0)" }) {
@@ -849,7 +852,7 @@ private struct TripCurrentStep: View {
 }
 
 /// Where a train goes, next to its line's color.
-private struct TripTrainName: View {
+struct TripTrainName: View {
     let leg: LiveTripPlan.Leg
     var body: some View {
         HStack(spacing: 0) {
@@ -860,7 +863,7 @@ private struct TripTrainName: View {
 }
 
 /// When a train is at a stop.
-private struct TripStopTime: View {
+struct TripStopTime: View {
     let visit: LiveTripPlan.Visit
     let time: Int
     /// When it was planned.
@@ -875,7 +878,7 @@ private struct TripStopTime: View {
     }
 }
 
-private enum TripWords {
+enum TripWords {
     /// Whether BART says when a train gets to the stops that are left.
     static func isPredicted(_ visits: [LiveTripPlan.Visit]) -> Bool {
         return visits.contains(where: { $0.isLive && !$0.hasLeft })
@@ -1132,7 +1135,7 @@ struct ActiveTripCard: View {
         case .waiting, .changing:
             return "Trip to \(plan.to.name)"
         case .riding:
-            return TripWords.until(status.target, at: now)
+            return status.isArriving == true ? "arriving now" : TripWords.until(status.target, at: now)
         case .arrived:
             return "Your trip is over"
         }

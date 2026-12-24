@@ -8,6 +8,7 @@
 import Foundation
 import ArrivalCore
 import ArrivalGTFS
+import ArrivalLive
 import SwiftUI
 import CoreLocation
 import Network
@@ -222,6 +223,7 @@ public class AppState: ObservableObject {
             }
         }
         await self.updateSchedule()
+        await WidgetPublisher.publish()
     }
     /// Catches up as soon as there is a connection again, and says so as soon as there isn't.
     private func connectionChanged(_ isConnected: Bool) async {
@@ -306,7 +308,23 @@ public class AppState: ObservableObject {
                 }
             }
         }
-        
+        await self.useNewSchedule()
+        await self.cycle()
+    }
+    /// The schedule can also be replaced while the app isn't on screen.
+    private func useScheduleFromBackground() async {
+        guard !self.scheduleUpdate.isWorking, let old = self.scheduleSummary, let new = await ArrivalDataManager.shared.scheduleSummary() else {
+            return
+        }
+        self.scheduleSummary = new
+        let before = old.status.current, now = new.status.current
+        // Not all of it, because its size also changes when nothing else does
+        if (before.name != now.name || before.downloaded != now.downloaded || before.firstDay != now.firstDay) {
+            await self.useNewSchedule()
+        }
+    }
+    /// Doesn't get its trains yet.
+    private func useNewSchedule() async {
         let stations = ArrivalDataManager.shared.stations
         self.stations = stations.all
         if let location = self.location {
@@ -322,7 +340,6 @@ public class AppState: ObservableObject {
         self.shareStations()
         // Old enough to be replaced, but recent enough to stay on screen until then
         self.lastServerFetch = .now - 150
-        await self.cycle()
     }
     func refreshAlerts() async {
         do {
@@ -373,6 +390,7 @@ public class AppState: ObservableObject {
         }
         async let alerts: () = self.refreshAlerts()
         async let correction: () = LiveServer.updateCorrection()
+        await self.useScheduleFromBackground()
         await self.cycle()
         await alerts
         await correction
@@ -583,7 +601,11 @@ public class AppState: ObservableObject {
     }
     private func setLocation(_ location: CLLocation) {
         self.location = location
-        self.closestStation = StationOrder.origins(self.stations, near: location).first
+        let closest = StationOrder.origins(self.stations, near: location).first
+        if (self.closestStation != closest) {
+            self.closestStation = closest
+            WatchLink.shared.update()
+        }
     }
     /// Moves the from station along with the location, but never changes a trip that is being planned.
     private func goToClosestStation() async {
@@ -631,6 +653,7 @@ public class AppState: ObservableObject {
         self.arrivals = arrivals.map({ ($0, self.departure(of: $0)) }).filter({ $0.1 > .now - 30 }).sorted(by: { $0.1 < $1.1 }).map({ $0.0 })
     }
     private func shareStations() {
+        WatchLink.shared.update()
         let stations = self.stations
         Task(priority: .utility) {
             await SiriSharing.shareStations(stations)
@@ -659,8 +682,18 @@ public class AppState: ObservableObject {
         await self.cycle()
         await self.updateStationSuggestions()
     }
-    /// Opens what someone tapped in a Live Activity.
+    /// Opens what someone tapped in a Live Activity or a widget, or a link to a trip.
     func open(_ link: URL) async {
+        if let id = SharedTrip.id(in: link, site: TripSharing.site) {
+            if (TripSharing.shared.link?.lastPathComponent == id) {
+                // Their own
+                await self.open(LiveLink.trip)
+            } else {
+                SharedTripSheet.show(id, appState: self)
+            }
+            return
+        }
+        LiveLink.tapped(link).forEach({ Usage.count($0) })
         switch link.host {
         case "trip":
             self.closeSheets()
