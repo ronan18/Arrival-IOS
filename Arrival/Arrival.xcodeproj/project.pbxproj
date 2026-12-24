@@ -1225,7 +1225,7 @@
 				INFOPLIST_FILE = "Arrival-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = Arrival;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.navigation";
-				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Arrival uses your location to show the closest stations, how long it takes to get to them, and which train you are on during a trip";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Arrival uses your location to show the closest stations, how long it takes to get to them, which train you are on during a trip, and when it arrives. Where the train is gets shared anonymously to improve everyone's arrival times, unless you turn that off";
 				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				INFOPLIST_KEY_NSSupportsLiveActivitiesFrequentUpdates = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
@@ -1262,7 +1262,7 @@
 				INFOPLIST_FILE = "Arrival-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = Arrival;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.navigation";
-				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Arrival uses your location to show the closest stations, how long it takes to get to them, and which train you are on during a trip";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Arrival uses your location to show the closest stations, how long it takes to get to them, which train you are on during a trip, and when it arrives. Where the train is gets shared anonymously to improve everyone's arrival times, unless you turn that off";
 				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				INFOPLIST_KEY_NSSupportsLiveActivitiesFrequentUpdates = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;

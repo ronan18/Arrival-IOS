@@ -28,6 +28,8 @@ final class ActiveTrip: ObservableObject {
         var delays: LiveDelayWatch?
         /// So that it's there right away when the app opens again.
         var backup: Backup?
+        /// How far the train is, to go on from that when the app is opened again in a tunnel. Missing in what older versions saved.
+        var estimator: RideEstimator?
     }
     private static let key = "activeTrip"
     
@@ -43,7 +45,7 @@ final class ActiveTrip: ObservableObject {
             return nil
         }
         // Older versions didn't save when it began, but no two trips leave at the same time
-        return WatchTrip(id: self.began ?? plan.from.departs, plan: plan, trains: self.trains)
+        return WatchTrip(id: self.began ?? plan.from.departs, plan: plan, trains: self.shownTrains)
     }
     /// Whether there is a trip, but the home screen is on screen.
     var isMinimized: Bool {
@@ -63,6 +65,19 @@ final class ActiveTrip: ObservableObject {
     @Published private(set) var backup: Backup? = nil
     /// What BART has said about each train. Kept, because BART stops mentioning a stop once the train has left it.
     private(set) var trains: [LiveTrain?] = []
+    /// The same, with the train someone is on by where their phone is, if that's known and used.
+    private var shownTrains: [LiveTrain?] {
+        guard let located = self.located, let plan = self.plan, plan.legs.indices.contains(located.leg), self.trains.indices.contains(located.leg), self.estimator?.isFor(plan.legs[located.leg]) == true else {
+            return self.trains
+        }
+        var trains = self.trains
+        trains[located.leg] = located.train
+        return trains
+    }
+    private var located: (leg: Int, train: LiveTrain)? = nil
+    private var estimator: RideEstimator? = nil
+    /// Finds out how good that is, also while it isn't used.
+    private var scorer: RideScorer? = nil
     
     /// When the trip was meant to be over as it was started, even if it has changed to other trains since.
     private(set) var due: Int? = nil
@@ -112,6 +127,7 @@ final class ActiveTrip: ObservableObject {
                 return
             }
             RideSharing.shared.add(spots, on: plan.legs[status.leg])
+            self.locate(spots, on: plan.legs[status.leg])
         }
         guard let data = UserDefaults.standard.data(forKey: Self.key), let saved = try? JSONDecoder().decode(Saved.self, from: data) else {
             LiveUpdates.shared.resume(plan: nil)
@@ -132,6 +148,7 @@ final class ActiveTrip: ObservableObject {
         self.delays = saved.delays ?? LiveDelayWatch()
         self.marks = Set(saved.marks ?? [])
         self.trains = saved.trains
+        self.estimator = saved.estimator
         self.status = status
         self.backup = saved.backup.flatMap({ $0.departs > .now ? $0 : nil })
         self.isShowing = true
@@ -219,6 +236,7 @@ final class ActiveTrip: ObservableObject {
     private func reset() {
         self.isEnding = false
         self.marks = []
+        self.forgetLocation()
         self.failedFixes = 0
         self.better = nil
         self.backup = nil
@@ -269,6 +287,7 @@ final class ActiveTrip: ObservableObject {
         LiveUpdates.shared.restoreTrip(plan, status: status)
         self.locator.start()
         Task {
+            await RideSharing.shared.updateSettings()
             await RideSharing.shared.sendWaiting()
         }
         TripLog.add("opened, following location \(self.locator.isRunning)")
@@ -303,6 +322,7 @@ final class ActiveTrip: ObservableObject {
         self.timer?.invalidate()
         self.timer = nil
         self.locator.stop()
+        self.forgetLocation()
         RideSharing.shared.finish()
         TripBuzz.cancel()
     }
@@ -320,7 +340,7 @@ final class ActiveTrip: ObservableObject {
             TripBuzz.cancel()
             return
         }
-        TripBuzz.schedule(plan, trains: self.trains, status: status, isFollowing: self.locator.isRunning, isServed: LiveUpdates.shared.isTripServed)
+        TripBuzz.schedule(plan, trains: self.shownTrains, status: status, isFollowing: self.locator.isRunning, isServed: LiveUpdates.shared.isTripServed)
     }
     private func refresh() async {
         guard !self.isRefreshing, !self.isEnding, self.plan != nil, self.status?.phase != .arrived else {
@@ -333,6 +353,13 @@ final class ActiveTrip: ObservableObject {
             self.lastFetch = .now
             Task {
                 await ArrivalDataManager.shared.updateRealtime()
+            }
+            // Together with that, so that the phone's radio is only on once
+            if let estimator = self.estimator {
+                RideSharing.shared.report(estimator)
+            }
+            Task {
+                await RideSharing.shared.updateSettings()
             }
         }
         self.updateStatus()
@@ -377,15 +404,16 @@ final class ActiveTrip: ObservableObject {
             }
             return known?.updated(with: newer) ?? newer
         })
-        let status = plan.status(trains: trains, at: Self.now)
-        let remembered = plan.remembering(trains, at: Self.now)
+        let shown = self.locate(trains, plan: plan, status: old)
+        let status = plan.status(trains: shown, at: Self.now)
+        let remembered = plan.remembering(trains, shown: shown, at: Self.now)
         if (remembered != self.trains) {
             self.trains = remembered
             self.save()
         }
         if (status != old) {
             if (status.change(from: old) != .none) {
-                let age = trains[status.leg]?.asOf.map({ "\(Self.now - $0) s old" }) ?? "unknown"
+                let age = shown[status.leg]?.asOf.map({ "\(Self.now - $0) s old" }) ?? "unknown"
                 TripLog.add("\(status.phase) train \(status.leg + 1), leaves \(TripLog.time(status.departs)), arrives \(TripLog.time(status.arrives)), next \(status.nextStop ?? "-"), \(status.stopsLeft) left\(status.isUnsure == true ? ", unsure" : "")\(status.problem.map({ ", \($0)" }) ?? ""), \(status.isLive ? "live" : "not live"), predictions \(age)")
             }
             withAnimation {
@@ -399,7 +427,7 @@ final class ActiveTrip: ObservableObject {
         defer {
             WatchLink.shared.update()
         }
-        self.locator.needsAccuracy(status.phase == .riding ? status.isUnsure == true : status.departs - Self.now < 10 * 60)
+        self.locator.needsAccuracy(status.phase == .riding ? status.isUnsure == true : status.departs - Self.now < 10 * 60, isRiding: status.phase == .riding && !self.isAway)
         if (status.phase == .arrived) {
             Usage.count(.arrive)
             self.mark(.arrived)
@@ -456,7 +484,7 @@ final class ActiveTrip: ObservableObject {
     }
     /// Tells someone when a train they are on or still have to take is late, if they want to know.
     private func lookForDelays(_ plan: LiveTripPlan) {
-        let delays = plan.delays(trains: self.trains, at: Self.now)
+        let delays = plan.delays(trains: self.shownTrains, at: Self.now)
         var isChanged = self.delays.meet(delays)
         if let news = self.delays.news(in: delays, every: TripDelays.minutes) {
             self.delays.said(news)
@@ -495,6 +523,86 @@ final class ActiveTrip: ObservableObject {
         }
     }
     
+    // MARK: Where the train is
+    
+    private func locate(_ spots: [LiveSpot], on leg: LiveTripPlan.Leg) {
+        // Only on a train that someone is known to be on, or it could be another one
+        guard RideSharing.isFollowing, leg.isBoarded == true, !leg.isConnector else {
+            return
+        }
+        if (self.estimator?.isFor(leg) != true) {
+            self.forgetLocation()
+            self.estimator = RideEstimator(leg: leg, usual: RideSharing.shared.settings.usual)
+        }
+        for spot in spots {
+            self.estimator?.add(spot, at: Self.now)
+        }
+        // Not at every one of them
+        if (self.lastLocated.timeIntervalSinceNow < -15) {
+            self.lastLocated = .now
+            self.save()
+        }
+    }
+    private var lastLocated = Date.distantPast
+    /// Whether someone clearly isn't on the train, such as when a trip is only being tried out far from any of them.
+    private var isAway: Bool {
+        if (self.estimator?.isAway == true) {
+            return true
+        }
+        guard let spot = self.locator.spot, spot.accuracy >= 0, let closest = ArrivalDataManager.shared.places.values.map({ $0.distance(to: spot.place) }).min() else {
+            return false
+        }
+        // No two stations next to each other are twice that far apart
+        return closest > 20_000 + spot.accuracy
+    }
+    private var lastLoggedEstimate = Date.distantPast
+    /// Works in where someone's phone is.
+    /// - Returns: the trains to show. The same ones without a location, or when it isn't used for this kind of build.
+    private func locate(_ trains: [LiveTrain?], plan: LiveTripPlan, status: LiveTripStatus) -> [LiveTrain?] {
+        let leg = plan.legs[status.leg], now = Self.now
+        self.located = nil
+        guard RideSharing.isFollowing, leg.isBoarded == true, !leg.isConnector, trains.indices.contains(status.leg) else {
+            return trains
+        }
+        let found = self.estimator?.isFor(leg) == true ? self.estimator?.applied(to: trains[status.leg], at: now) : nil
+        let base = leg.visits(train: trains[status.leg], at: now), own = found.map({ leg.visits(train: $0.train, at: now) }) ?? base
+        if (RideSharing.isOn && status.phase == .riding) {
+            if (self.scorer?.leg.trip != leg.trip || self.scorer?.leg.day != leg.day || self.scorer?.leg.stops != leg.stops) {
+                self.finishScores()
+                self.scorer = RideScorer(leg: leg)
+            }
+            if let scores = self.scorer?.look(base: base, own: own, isGood: found?.estimate.isGood == true, isLocated: found != nil, isShared: ArrivalDataManager.shared.hasRideShift(leg.trip), at: now), !scores.isEmpty {
+                RideSharing.shared.add(scores)
+            }
+        }
+        guard let found = found else {
+            return trains
+        }
+        if (self.lastLoggedEstimate.timeIntervalSinceNow < -30) {
+            self.lastLoggedEstimate = .now
+            let stop = leg.stops[found.estimate.stop]
+            TripLog.add("TRAIN \(stop.station) at \(TripLog.time(found.estimate.arrives)) by location (\(found.estimate.isGood ? "good" : "carried on")\(found.estimate.isHeld ? ", held" : "")), \(TripLog.time(base[found.estimate.stop].arrives)) without, \(TripLog.time(stop.arrives)) planned")
+        }
+        guard RideSharing.isUsingOwn else {
+            return trains
+        }
+        self.located = (status.leg, found.train)
+        var shown = trains
+        shown[status.leg] = found.train
+        return shown
+    }
+    private func finishScores() {
+        if let scores = self.scorer?.finish(), !scores.isEmpty {
+            RideSharing.shared.add(scores)
+        }
+        self.scorer = nil
+    }
+    private func forgetLocation() {
+        self.finishScores()
+        self.estimator = nil
+        self.located = nil
+    }
+    
     // MARK: Changing trains
     
     /// - Parameter notice: what to tell someone who didn't do this themselves.
@@ -510,6 +618,9 @@ final class ActiveTrip: ObservableObject {
             }
             return latest.map({ before.updated(with: $0) }) ?? before
         })
+        if (!plan.legs.contains(where: { self.estimator?.isFor($0) == true })) {
+            self.forgetLocation()
+        }
         let status = plan.status(trains: self.trains, at: Self.now)
         withAnimation {
             self.plan = plan
@@ -819,11 +930,12 @@ final class ActiveTrip: ObservableObject {
     
     /// When a train is expected at each of its stops.
     func visits(leg: Int) -> [LiveTripPlan.Visit] {
-        return self.plan?.visits(leg: leg, train: self.trains.indices.contains(leg) ? self.trains[leg] : nil, at: Self.now) ?? []
+        let trains = self.shownTrains
+        return self.plan?.visits(leg: leg, train: trains.indices.contains(leg) ? trains[leg] : nil, at: Self.now) ?? []
     }
     /// Getting from one train to the next, after train number `leg`.
     func connection(after leg: Int) -> LiveTripStatus.Connection? {
-        return self.plan?.connection(after: leg, trains: self.trains, at: Self.now)
+        return self.plan?.connection(after: leg, trains: self.shownTrains, at: Self.now)
     }
     /// How far along the trip is, for when the app may not have been open for a while. Nil without a trip.
     func latest() async -> (plan: LiveTripPlan, status: LiveTripStatus)? {
@@ -848,7 +960,7 @@ final class ActiveTrip: ObservableObject {
         return status.phase == .riding ? leg.to.station : leg.from.station
     }
     private func save() {
-        guard !self.isEnding, let plan = self.plan, let data = try? JSONEncoder().encode(Saved(plan: plan, trains: self.trains, marks: self.marks.sorted(), due: self.due, began: self.began, delays: self.delays, backup: self.backup)) else {
+        guard !self.isEnding, let plan = self.plan, let data = try? JSONEncoder().encode(Saved(plan: plan, trains: self.trains, marks: self.marks.sorted(), due: self.due, began: self.began, delays: self.delays, backup: self.backup, estimator: self.estimator)) else {
             return
         }
         UserDefaults.standard.set(data, forKey: Self.key)

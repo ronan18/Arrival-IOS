@@ -113,21 +113,30 @@ struct LiveServer: AppSignatureServer {
         }
     }
     
+    /// What the app should do with where trains are.
+    func rideSettings(session: URLSession) async throws -> RideSettings {
+        return try JSONDecoder().decode(RideSettings.self, from: try await self.send("usage/ride/settings", query: [.init(name: "channel", value: Usage.channel.rawValue)], method: "GET", body: String?.none, session: session))
+    }
+    /// Sends something about the train someone is on. See `RideSharing`.
+    func sendRide(_ path: String, _ body: some Encodable, session: URLSession, timeout: TimeInterval) async throws {
+        _ = try await self.send(path, method: "POST", needsTicket: true, body: body, session: session, timeout: timeout)
+    }
+    
     /// - Parameter needsTicket: whether it is only for real copies of the app.
-    private func send(_ path: String, query: [URLQueryItem] = [], method: String, needsTicket: Bool, body: (some Encodable)?) async throws -> Data {
+    private func send(_ path: String, query: [URLQueryItem] = [], method: String, needsTicket: Bool, body: (some Encodable)?, session: URLSession = .shared, timeout: TimeInterval = 15) async throws -> Data {
         guard needsTicket, let ticket = await AppSignature.ticket(from: self) else {
-            return try await self.send(path, query: query, method: method, body: body)
+            return try await self.send(path, query: query, method: method, body: body, session: session, timeout: timeout)
         }
         do {
-            return try await self.send(path, query: query, method: method, key: ticket, body: body)
+            return try await self.send(path, query: query, method: method, key: ticket, body: body, session: session, timeout: timeout)
         } catch let error as URLError where error.userInfo[Self.statusKey] as? Int == 401 {
             await AppSignature.forget(ticket: ticket)
-            return try await self.send(path, query: query, method: method, key: await AppSignature.ticket(from: self), body: body)
+            return try await self.send(path, query: query, method: method, key: await AppSignature.ticket(from: self), body: body, session: session, timeout: timeout)
         }
     }
-    private func send(_ path: String, query: [URLQueryItem] = [], method: String, key: String? = nil, body: (some Encodable)?) async throws -> Data {
+    private func send(_ path: String, query: [URLQueryItem] = [], method: String, key: String? = nil, body: (some Encodable)?, session: URLSession = .shared, timeout: TimeInterval = 15) async throws -> Data {
         let url = self.url.appendingPathComponent(path)
-        var request = URLRequest(url: query.isEmpty ? url : url.appending(queryItems: query), timeoutInterval: 15)
+        var request = URLRequest(url: query.isEmpty ? url : url.appending(queryItems: query), timeoutInterval: timeout)
         request.httpMethod = method
         if let key = key {
             request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
@@ -136,7 +145,7 @@ struct LiveServer: AppSignatureServer {
             request.httpBody = try JSONEncoder().encode(body)
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await session.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
             throw URLError(.badServerResponse, userInfo: [Self.statusKey: status])

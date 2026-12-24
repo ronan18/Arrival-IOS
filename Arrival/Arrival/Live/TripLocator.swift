@@ -6,9 +6,10 @@
 import ArrivalLive
 import CoreLocation
 import Foundation
+import UIKit
 
 /// Follows the location during a trip, also while the app isn't open. iOS shows that in the status bar.
-/// It is only compared with where trains are, on this device, except for `RideSharing` in versions for testing.
+/// It is only compared with where trains are, on this device, except for what `RideSharing` sends about the train.
 @MainActor
 final class TripLocator: NSObject, CLLocationManagerDelegate {
     /// The setting to turn this off.
@@ -51,17 +52,24 @@ final class TripLocator: NSObject, CLLocationManagerDelegate {
         self.manager.stopUpdatingLocation()
         self.manager.allowsBackgroundLocationUpdates = false
     }
-    /// Being exact uses more battery, so that is only for when a train is about to leave or just did.
-    func needsAccuracy(_ isNeeded: Bool) {
-        let accuracy = isNeeded || RideSharing.isOn ? kCLLocationAccuracyNearestTenMeters : kCLLocationAccuracyKilometer
+    /// Being exact uses more battery, so that is only for when a train is about to leave or just did, and to see how it moves.
+    /// - Parameter isRiding: whether someone is on a train.
+    func needsAccuracy(_ isNeeded: Bool, isRiding: Bool) {
+        let accuracy = isNeeded || (isRiding && RideSharing.isFollowing && !self.isBatteryLow) ? kCLLocationAccuracyNearestTenMeters : kCLLocationAccuracyKilometer
         if (self.manager.desiredAccuracy != accuracy) {
             self.manager.desiredAccuracy = accuracy
         }
     }
     
+    private var isBatteryLow: Bool {
+        let device = UIDevice.current
+        device.isBatteryMonitoringEnabled = true
+        return ProcessInfo.processInfo.isLowPowerModeEnabled || (device.batteryState == .unplugged && device.batteryLevel >= 0 && device.batteryLevel < 0.2)
+    }
+    
     nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         let spots = locations.map({location in
-            LiveSpot(place: LivePlace(latitude: location.coordinate.latitude, longitude: location.coordinate.longitude), accuracy: location.horizontalAccuracy, time: Int(location.timestamp.timeIntervalSince1970))
+            LiveSpot(place: LivePlace(latitude: location.coordinate.latitude, longitude: location.coordinate.longitude), accuracy: location.horizontalAccuracy, time: Int(location.timestamp.timeIntervalSince1970), speed: location.speed >= 0 ? location.speed : nil)
         })
         Task { @MainActor in
             self.spot = self.isRunning ? spots.last : nil

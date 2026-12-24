@@ -63,14 +63,12 @@ struct SettingsScreen: View {
                         TripDelays.settingChanged()
                     })
                 }
-                if (RideSharing.isAvailable) {
-                    Section(header: Text("Testing"), footer: Text("When using trip mode, track train locations using your phone's GPS. They're sent to Arrival anonymously.").foregroundColor(.gray)) {
-                        Toggle("Improve Arrival's ETA predictions", isOn: self.$improvePredictions).onChange(of: self.improvePredictions, perform: {_ in
-                            RideSharing.shared.settingChanged()
-                        }).disabled(!self.followTripLocation)
-                    }
+                Section(header: Text("Privacy"), footer: Text("During a trip, anonymously send where your train is to Arrival. This makes arrival times better for everyone.").foregroundColor(.gray)) {
+                    Toggle("Share train location", isOn: self.$improvePredictions).onChange(of: self.improvePredictions, perform: {_ in
+                        RideSharing.shared.settingChanged()
+                    }).disabled(!self.followTripLocation)
                 }
-                Section(header: Text("Privacy"), footer: Text("Collect anonymous usage statistics to help improve Arrival.").foregroundColor(.gray)) {
+                Section(footer: Text("Collect anonymous usage statistics to help improve Arrival.").foregroundColor(.gray)) {
                     Toggle("Share anonymous usage", isOn: self.$shareUsage).onChange(of: self.shareUsage, perform: {_ in
                         Usage.settingChanged()
                     })

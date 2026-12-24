@@ -97,16 +97,21 @@ public class ArrivalDataManager {
         self.scheduleLock.withLock {
             self.currentLiveCorrections = found
         }
-        return found?.trains.isEmpty == false
+        // An empty list of rides can have some in it a minute later
+        return found.map({ !$0.trains.isEmpty || $0.rides != nil }) ?? false
+    }
+    /// Whether a train's times have in them what other people's phones say.
+    public func hasRideShift(_ trip: String) -> Bool {
+        return self.recentRealtime.map({ self.liveCorrections(at: $0.day).rides[trip] != nil }) ?? false
     }
     /// - Parameter date: when BART made the predictions they are for.
-    private func liveCorrections(at date: Date) -> [String: [String: Int]] {
+    private func liveCorrections(at date: Date) -> (trains: [String: [String: Int]], rides: [String: RideShift]) {
         return self.scheduleLock.withLock {
             // Turned off for this kind of build
             guard let live = self.currentLiveCorrections, self.currentCorrection != .none, abs(Int(date.timeIntervalSince1970) - live.time) < LiveCorrections.lasts else {
-                return [:]
+                return ([:], [:])
             }
-            return live.trains
+            return (live.trains, live.rides ?? [:])
         }
     }
     
@@ -569,7 +574,7 @@ public class ArrivalDataManager {
                continue
            }
            let line = schedule.db.routes.byRouteID(trip.routeId)?.routeShortName
-           var train = CorrectedTrain(correction, line: line, own: own[update.trip.tripID])
+           var train = CorrectedTrain(correction, line: line, own: own.trains[update.trip.tripID], ride: own.rides[update.trip.tripID])
            let trainType = TrainType(rawValue: update.vehicle.label) ?? .unknown
            
            // BART identifies updates by trip and platform, without a stop sequence

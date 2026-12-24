@@ -255,6 +255,17 @@ final class ArrivalCoreTests: XCTestCase {
         }
         XCTAssertFalse(manager.setLiveCorrections(try JSONEncoder().encode(LiveCorrections(time: time, trains: [:]))))
         XCTAssertFalse(manager.setLiveCorrections(Data("?".utf8)))
+        // What phones on the train say comes on top, with or without numbers for the train itself
+        for (trains, expected) in [([end.tripId: [end.stopId: 50]], 59 + 50 - 30), ([:], 89 - 30)] {
+            XCTAssertTrue(manager.setLiveCorrections(try JSONEncoder().encode(LiveCorrections(time: time, trains: trains, rides: [end.tripId: .init(stops: [end.stopId: -30], phones: 1)]))))
+            XCTAssertTrue(manager.hasRideShift(end.tripId))
+            message.header.timestamp += 1
+            await manager.handleRTUpdate(message)
+            XCTAssertEqual(manager.recentRealtime?.delays[end.id]?.departure, TimeInterval(expected))
+        }
+        // None right now, but the server will have some
+        XCTAssertTrue(manager.setLiveCorrections(try JSONEncoder().encode(LiveCorrections(time: time, trains: [:], rides: [:]))))
+        XCTAssertFalse(manager.hasRideShift(end.tripId))
         // Turned off for this build
         manager.setLiveCorrections(try JSONEncoder().encode(LiveCorrections(time: time, trains: [end.tripId: [end.stopId: 50]])))
         manager.setCorrection(try JSONEncoder().encode(PredictionCorrection.none))
@@ -1037,7 +1048,8 @@ final class ArrivalCoreTests: XCTestCase {
         try await manager.prepare()
         await manager.loadData()
         XCTAssertFalse(manager.isLoadingTrains)
-        let noon = Date(timeIntervalSince1970: 1_798_056_000)
+        // Tomorrow, since a time that has passed is planned for today
+        let noon = try XCTUnwrap(Calendar(identifier: .gregorian).date(bySettingHour: 12, minute: 0, second: 0, of: .now + 24 * 60 * 60))
         for (from, to, connectors) in [("ANTC", "FTVL", [false, true, false]), ("ROCK", "ANTC", [false, true]), ("ROCK", "SFIA", [false])] {
             let start = try XCTUnwrap(manager.stations.byStopID(from)), end = try XCTUnwrap(manager.stations.byStopID(to))
             let found = await manager.tripPlans(from: start, to: end, time: TripTime(type: .leave, time: noon))
@@ -1045,7 +1057,7 @@ final class ArrivalCoreTests: XCTestCase {
             let live = await manager.livePlan(for: trip), plan = try XCTUnwrap(live)
             XCTAssertEqual(plan.legs.map(\.isConnector), connectors)
             XCTAssertEqual([plan.from.station, plan.to.station], [from, to])
-            XCTAssertTrue(plan.legs.allSatisfy { $0.day == "20261223" && $0.color != nil && !$0.destination.isEmpty })
+            XCTAssertTrue(plan.legs.allSatisfy { $0.day == noon.bartServiceDay && $0.color != nil && !$0.destination.isEmpty }, "\(from) to \(to): \(plan.legs.map { ($0.day, $0.color, $0.destination) })")
             XCTAssertEqual(plan.from.departs, Int(trip.connections[0].startTime.timeIntervalSince1970))
             XCTAssertEqual(plan.to.arrives, Int(trip.connections.last!.endTime.timeIntervalSince1970))
             // Every leg starts where the one before ends, and no stop is missing or out of order
