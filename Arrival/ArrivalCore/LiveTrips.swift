@@ -90,6 +90,24 @@ public extension ArrivalDataManager {
             return LiveTrain(stops: stops, isCanceled: isCanceled, asOf: self.recentRealtime.map({ Int($0.day.timeIntervalSince1970) }))
         })
     }
+    /// The same train without what phones on it say, neither someone's own nor other people's.
+    func withoutRides(_ train: LiveTrain?, on leg: LiveTripPlan.Leg) -> LiveTrain? {
+        let delays = self.withoutRides
+        guard var train = train, !delays.isEmpty else {
+            return train
+        }
+        for stop in leg.stops {
+            let id = leg.trip + stop.station + String(stop.sequence)
+            // One that it has left is remembered the way it was
+            guard let delay = delays[id], let known = train.stops[stop.station], !known.hasLeft, !known.isSkipped, self.delay(of: id, on: Date(timeIntervalSince1970: TimeInterval(leg.from.departs))) != nil else {
+                continue
+            }
+            let arrival = delays[leg.trip + stop.station + String(stop.sequence - 1)] ?? delay
+            train.stops[stop.station]?.arrives = stop.arrives + Int(arrival.arrival)
+            train.stops[stop.station]?.departs = stop.departs + Int(delay.departure)
+        }
+        return train
+    }
     /// Where the stations are.
     var places: [String: LivePlace] {
         return Dictionary(self.stations.all.compactMap({station in

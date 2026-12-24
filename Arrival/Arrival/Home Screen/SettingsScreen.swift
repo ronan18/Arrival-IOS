@@ -16,6 +16,7 @@ struct SettingsScreen: View {
     @AppStorage(TripDelays.key) var delayAlertMinutes = LiveDelayAlerts.standard
     @AppStorage(Usage.key) var shareUsage = true
     @AppStorage(RideSharing.key) var improvePredictions = true
+    @ObservedObject private var rideSharing = RideSharing.shared
     @AppStorage(ArrivalDataManager.extraTransferMinutesKey) var extraTransferMinutes = 0
     var version: String {
         let info = Bundle.main.infoDictionary
@@ -63,21 +64,25 @@ struct SettingsScreen: View {
                         TripDelays.settingChanged()
                     })
                 }
-                Section(header: Text("Privacy"), footer: Text("During a trip, anonymously send where your train is to Arrival. This makes arrival times better for everyone.").foregroundColor(.gray)) {
-                    Toggle("Share train location", isOn: self.$improvePredictions).onChange(of: self.improvePredictions, perform: {_ in
-                        RideSharing.shared.settingChanged()
-                    }).disabled(!self.followTripLocation)
-                }
-                Section(footer: Text("Collect anonymous usage statistics to help improve Arrival.").foregroundColor(.gray)) {
+                Section(header: Text("Privacy"), footer: Text("Collect anonymous usage statistics to help improve Arrival.").foregroundColor(.gray)) {
                     Toggle("Share anonymous usage", isOn: self.$shareUsage).onChange(of: self.shareUsage, perform: {_ in
                         Usage.settingChanged()
                     })
+                }
+                if (self.rideSharing.isAvailable) {
+                    Section(footer: Text("During a trip, anonymously send where your train is to Arrival. This makes arrival times better for everyone.").foregroundColor(.gray)) {
+                        Toggle("Share train location", isOn: self.$improvePredictions).onChange(of: self.improvePredictions, perform: {_ in
+                            RideSharing.shared.settingChanged()
+                        }).disabled(!self.followTripLocation)
+                    }
                 }
                 Section(header: Text("System Configuration")) {
                     SettingsRow("Version", self.version)
                 }
                 ArrivalLegal().frame(maxWidth: .infinity)
-            }.foregroundColor(Color("TextColor")).navigationTitle("Arrival Settings").navigationBarItems(trailing:Button(action: {
+            }.foregroundColor(Color("TextColor")).task {
+                await self.rideSharing.updateSettings(isShown: true)
+            }.navigationTitle("Arrival Settings").navigationBarItems(trailing:Button(action: {
                 self.appState.settingsModal = false
             }) {
                 Text("Done").foregroundColor(Color("TextColor"))

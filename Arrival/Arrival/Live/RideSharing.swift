@@ -14,13 +14,17 @@ import Foundation
 ///
 /// There often is no signal underground, so everything here can fail at any time. Nothing ever waits for it.
 @MainActor
-final class RideSharing {
+final class RideSharing: ObservableObject {
     /// The setting to turn this off.
     static let key = "improvePredictions"
     static let shared = RideSharing()
+    /// Whether the server wants any of it from this kind of build. Otherwise there is nothing to turn off.
+    var isAvailable: Bool {
+        return self.settings.use.collects
+    }
     /// Whether the phone sends anything.
     static var isOn: Bool {
-        return self.shared.settings.use.collects && TripLocator.isOn && UserDefaults.standard.object(forKey: self.key) as? Bool ?? true
+        return self.shared.isAvailable && TripLocator.isOn && UserDefaults.standard.object(forKey: self.key) as? Bool ?? true
     }
     /// Whether to show someone times by where their own phone is. That doesn't send anything.
     static var isUsingOwn: Bool {
@@ -38,7 +42,7 @@ final class RideSharing {
         let time: Date
     }
     private static let settingsKey = "rideSettings"
-    private var known = UserDefaults.standard.data(forKey: settingsKey).flatMap({ try? JSONDecoder().decode(Known.self, from: $0) })
+    @Published private var known = UserDefaults.standard.data(forKey: settingsKey).flatMap({ try? JSONDecoder().decode(Known.self, from: $0) })
     private var triedSettings = Date.distantPast
     /// Everything is off until the server has said something, and again when it hasn't for a week. That way it can always be turned off.
     var settings: RideSettings {
@@ -48,8 +52,9 @@ final class RideSharing {
         return known.settings
     }
     /// Call now and then during a trip.
-    func updateSettings() async {
-        guard abs(self.triedSettings.timeIntervalSinceNow) > 60, abs(self.known?.time.timeIntervalSinceNow ?? .infinity) > 15 * 60, let server = LiveServer.shared else {
+    /// - Parameter isShown: whether someone is looking at the setting, so that it should be right now.
+    func updateSettings(isShown: Bool = false) async {
+        guard isShown || (abs(self.triedSettings.timeIntervalSinceNow) > 60 && abs(self.known?.time.timeIntervalSinceNow ?? .infinity) > 15 * 60), let server = LiveServer.shared else {
             return
         }
         self.triedSettings = .now

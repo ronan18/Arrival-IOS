@@ -564,14 +564,17 @@ final class ActiveTrip: ObservableObject {
         guard RideSharing.isFollowing, leg.isBoarded == true, !leg.isConnector, trains.indices.contains(status.leg) else {
             return trains
         }
-        let found = self.estimator?.isFor(leg) == true ? self.estimator?.applied(to: trains[status.leg], at: now) : nil
-        let base = leg.visits(train: trains[status.leg], at: now), own = found.map({ leg.visits(train: $0.train, at: now) }) ?? base
+        // Not on top of what phones on this train said, because this one is probably one of them. That's also what makes it possible to tell
+        // how good each of the two is
+        let plain = ArrivalDataManager.shared.withoutRides(trains[status.leg], on: leg)
+        let found = self.estimator?.isFor(leg) == true ? self.estimator?.applied(to: plain, at: now) : nil
+        let base = leg.visits(train: plain, at: now), own = found.map({ leg.visits(train: $0.train, at: now) }) ?? base
         if (RideSharing.isOn && status.phase == .riding) {
             if (self.scorer?.leg.trip != leg.trip || self.scorer?.leg.day != leg.day || self.scorer?.leg.stops != leg.stops) {
                 self.finishScores()
                 self.scorer = RideScorer(leg: leg)
             }
-            if let scores = self.scorer?.look(base: base, own: own, isGood: found?.estimate.isGood == true, isLocated: found != nil, isShared: ArrivalDataManager.shared.hasRideShift(leg.trip), at: now), !scores.isEmpty {
+            if let scores = self.scorer?.look(base: base, own: own, isGood: found?.estimate.isGood == true, isLocated: found != nil, at: now), !scores.isEmpty {
                 RideSharing.shared.add(scores)
             }
         }

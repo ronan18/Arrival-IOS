@@ -100,9 +100,10 @@ public class ArrivalDataManager {
         // An empty list of rides can have some in it a minute later
         return found.map({ !$0.trains.isEmpty || $0.rides != nil }) ?? false
     }
-    /// Whether a train's times have in them what other people's phones say.
-    public func hasRideShift(_ trip: String) -> Bool {
-        return self.recentRealtime.map({ self.liveCorrections(at: $0.day).rides[trip] != nil }) ?? false
+    /// How late trains are without what phones on them say, by `StopTime.id`. Only has those where that changes something.
+    private var currentWithoutRides: [String: RealtimeUpdates.Delay] = [:]
+    var withoutRides: [String: RealtimeUpdates.Delay] {
+        return self.scheduleLock.withLock { self.currentWithoutRides }
     }
     /// - Parameter date: when BART made the predictions they are for.
     private func liveCorrections(at date: Date) -> (trains: [String: [String: Int]], rides: [String: RideShift]) {
@@ -559,6 +560,7 @@ public class ArrivalDataManager {
          var rtStopTimes: [String: StopTimeUpdate] = [:]
          var platforms: [String: String] = [:]
          var updates = RealtimeUpdates(day: predicted)
+         var withoutRides: [String: RealtimeUpdates.Delay] = [:]
          let correction = self.correction, own = self.liveCorrections(at: predicted)
          let tripUpdates = feedMessage.entity.filter({ $0.hasTripUpdate }).map({ $0.tripUpdate })
          let isScheduled = {(update: TransitRealtime_TripUpdate) in schedule.db.trips.byTripID(update.trip.tripID) != nil }
@@ -575,6 +577,8 @@ public class ArrivalDataManager {
            }
            let line = schedule.db.routes.byRouteID(trip.routeId)?.routeShortName
            var train = CorrectedTrain(correction, line: line, own: own.trains[update.trip.tripID], ride: own.rides[update.trip.tripID])
+           // The same without phones, to go by someone's own location and to find out how good that is
+           var plain = own.rides[update.trip.tripID].map({ _ in CorrectedTrain(correction, line: line, own: own.trains[update.trip.tripID]) })
            let trainType = TrainType(rawValue: update.vehicle.label) ?? .unknown
            
            // BART identifies updates by trip and platform, without a stop sequence
@@ -609,10 +613,21 @@ public class ArrivalDataManager {
                departure = Self.delay(stopTimeUpdate.hasDeparture ? stopTimeUpdate.departure.time : stopTimeUpdate.arrival.time, from: (last ?? stopTime).departureTime, on: predicted, reported: departure, isScheduled: known != nil)
                let arrives = Int(Date(bartTime: stopTime.arrivalTime, on: predicted).timeIntervalSince1970), departs = Int(Date(bartTime: (last ?? stopTime).departureTime, on: predicted).timeIntervalSince1970)
                let isFirst = stopTime.stopSequence == 0
-               let shown = train.times(arrives: arrives + Int(arrival), departs: departs + Int(departure), made: Int(predicted.timeIntervalSince1970), station: stopTime.stopId, isFirst: isFirst, isShuttle: known == nil)
-               departure = Int32(clamping: (shown.departs ?? departs) - departs)
-               // The schedule can have a train arrive where it starts before it leaves there
-               arrival = isFirst && known != nil ? departure : Int32(clamping: (shown.arrives ?? arrives) - arrives)
+               let given = (arrives: arrives + Int(arrival), departs: departs + Int(departure))
+               func delays(_ train: inout CorrectedTrain) -> (arrival: Int32, departure: Int32) {
+                   let shown = train.times(arrives: given.arrives, departs: given.departs, made: Int(predicted.timeIntervalSince1970), station: stopTime.stopId, isFirst: isFirst, isShuttle: known == nil)
+                   let departure = Int32(clamping: (shown.departs ?? departs) - departs)
+                   // The schedule can have a train arrive where it starts before it leaves there
+                   return (isFirst && known != nil ? departure : Int32(clamping: (shown.arrives ?? arrives) - arrives), departure)
+               }
+               (arrival, departure) = delays(&train)
+               if (plain != nil) {
+                   let without = delays(&plain!)
+                   withoutRides[id] = .init(arrival: TimeInterval(without.arrival), departure: TimeInterval(last == nil ? without.departure : without.arrival))
+                   if let last = last {
+                       withoutRides[last.id] = .init(arrival: TimeInterval(without.departure), departure: TimeInterval(without.departure))
+                   }
+               }
                func use(_ id: String, arrival: Int32, departure: Int32) {
                    platforms[id] = stopTimeUpdate.stopID
                    updates.delays[id] = .init(arrival: TimeInterval(arrival), departure: TimeInterval(departure))
@@ -629,7 +644,7 @@ public class ArrivalDataManager {
          print("realtime updates for", rtStopTimes.count, "stops")
          // Planned around too, since getting to another platform can take longer
          updates.platforms = platforms
-         guard self.setRealtime(updates, madeAt: feedMessage.header.timestamp, for: schedule, onlyStation: onlyStation) else {
+         guard self.setRealtime(updates, madeAt: feedMessage.header.timestamp, withoutRides: withoutRides, for: schedule, onlyStation: onlyStation) else {
              return
          }
          await self.rtUpdateHandler(RealtimeState(stopTimes: rtStopTimes))
@@ -637,12 +652,13 @@ public class ArrivalDataManager {
     /// Starts using predictions, unless something newer turned up while they were being matched with the schedule.
     /// A new schedule goes through the last ones again by itself.
     /// - Returns: whether they are in use.
-    func setRealtime(_ updates: RealtimeUpdates, madeAt timestamp: UInt64, for schedule: ArrivalGTFSCore, onlyStation: String?) -> Bool {
+    func setRealtime(_ updates: RealtimeUpdates, madeAt timestamp: UInt64, withoutRides: [String: RealtimeUpdates.Delay] = [:], for schedule: ArrivalGTFSCore, onlyStation: String?) -> Bool {
         return self.scheduleLock.withLock {
             guard self.currentSchedule === schedule, (self.lastFeed?.header.timestamp ?? 0) <= timestamp else {
                 return false
             }
             self.currentRealtime = updates
+            self.currentWithoutRides = withoutRides
             self.currentPlatforms = updates.platforms
             self.realtimeStation = onlyStation
             return true

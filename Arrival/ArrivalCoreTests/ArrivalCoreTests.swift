@@ -258,14 +258,18 @@ final class ArrivalCoreTests: XCTestCase {
         // What phones on the train say comes on top, with or without numbers for the train itself
         for (trains, expected) in [([end.tripId: [end.stopId: 50]], 59 + 50 - 30), ([:], 89 - 30)] {
             XCTAssertTrue(manager.setLiveCorrections(try JSONEncoder().encode(LiveCorrections(time: time, trains: trains, rides: [end.tripId: .init(stops: [end.stopId: -30], phones: 1)]))))
-            XCTAssertTrue(manager.hasRideShift(end.tripId))
             message.header.timestamp += 1
             await manager.handleRTUpdate(message)
             XCTAssertEqual(manager.recentRealtime?.delays[end.id]?.departure, TimeInterval(expected))
+            // And is still known without, to compare a phone's own location with
+            XCTAssertEqual(manager.withoutRides[end.id]?.departure, TimeInterval(expected + 30))
         }
         // None right now, but the server will have some
         XCTAssertTrue(manager.setLiveCorrections(try JSONEncoder().encode(LiveCorrections(time: time, trains: [:], rides: [:]))))
-        XCTAssertFalse(manager.hasRideShift(end.tripId))
+        message.header.timestamp += 1
+        await manager.handleRTUpdate(message)
+        XCTAssertTrue(manager.withoutRides.isEmpty)
+        XCTAssertEqual(manager.recentRealtime?.delays[end.id]?.departure, 89)
         // Turned off for this build
         manager.setLiveCorrections(try JSONEncoder().encode(LiveCorrections(time: time, trains: [end.tripId: [end.stopId: 50]])))
         manager.setCorrection(try JSONEncoder().encode(PredictionCorrection.none))
