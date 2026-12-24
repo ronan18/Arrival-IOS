@@ -618,35 +618,15 @@ public class AppState: ObservableObject {
     /// The realtime update for a stop, if there is one. BART only sends these for trains running today, and uses
     /// the same trip ids every day, so trips planned for another day don't have one.
     func realtime(_ stopTimeId: String?, on serviceDay: Date = .now) -> StopTimeUpdate? {
-        guard let stopTimeId = stopTimeId, serviceDay.isInCurrentServiceDay else {
-            return nil
-        }
-        return self.realtimeStopTimes[stopTimeId]
+        return Arrival.update(stopTimeId, on: serviceDay, in: self.realtimeStopTimes)
     }
     /// When a train or trip leaves, including any delay.
     func departure(of arrival: Arrival) -> Date {
-        switch arrival.type {
-        case .train(let train):
-            // Overnight, the next trains are tomorrow's
-            return Date(bartTime: train.stopTime.departureTime, on: train.stopTime.serviceDay ?? .now) + self.departureDelay(of: arrival)
-        case .tripPlan(let plan):
-            guard let first = plan.connections.first else {
-                return .now
-            }
-            return first.startTime + self.departureDelay(of: arrival)
-        }
+        return arrival.departure(with: self.realtimeStopTimes)
     }
     /// How late a train or trip leaves.
     func departureDelay(of arrival: Arrival) -> TimeInterval {
-        switch arrival.type {
-        case .train(let train):
-            return self.realtime(train.stopTime.id, on: train.stopTime.serviceDay ?? .now)?.departure ?? train.stopTime.departureDelay ?? 0
-        case .tripPlan(let plan):
-            guard let first = plan.connections.first else {
-                return 0
-            }
-            return self.realtime(first.startStopTimeId, on: first.serviceDay)?.departure ?? first.startDelay
-        }
+        return arrival.departureDelay(with: self.realtimeStopTimes)
     }
     /// Puts arrivals in order and drops the ones that have left.
     func sortArrivals() {

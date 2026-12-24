@@ -15,6 +15,13 @@ struct WatchTrip: Codable, Equatable {
     let id: Int
     var plan: LiveTripPlan
     var trains: [LiveTrain?]
+    /// The train that goes by where the phone is, and until when that is better than what the server says. Nil from an older version, or without
+    /// a location.
+    struct Located: Codable, Equatable {
+        let leg: Int
+        let until: Int
+    }
+    var located: Located? = nil
     
     func status(at now: Int) -> LiveTripStatus {
         return self.plan.status(trains: self.trains, at: now)
@@ -25,14 +32,10 @@ struct WatchTrip: Codable, Equatable {
             return self
         }
         var trip = self
-        let trains = latest.indices.map({index -> LiveTrain? in
-            let known = self.trains.indices.contains(index) ? self.trains[index] : nil
-            guard let newer = latest[index] else {
-                // Nothing recent, so nothing is live anymore
-                return known?.updated(with: LiveTrain(isCanceled: known?.isCanceled ?? false))
-            }
-            return known?.updated(with: newer) ?? newer
-        })
+        var trains = self.plan.updating(self.trains, with: latest)
+        if let located = self.located, now < located.until, self.trains.indices.contains(located.leg), let known = self.trains[located.leg] {
+            trains[located.leg] = latest[located.leg].map({ known.keepingTimes(with: $0) }) ?? known
+        }
         trip.trains = self.plan.remembering(trains, at: now)
         return trip
     }

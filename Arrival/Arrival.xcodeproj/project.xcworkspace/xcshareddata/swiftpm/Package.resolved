@@ -1,15 +1,6 @@
 {
-  "originHash" : "ac32628705c6c656296f02c4f5f605aaa5cc67529b78662214f46e8f0b8f1870",
+  "originHash" : "41d05dd88b898100f1e4228280cde0316ecd478d974a79ee1abbed1f169762c3",
   "pins" : [
-    {
-      "identity" : "disk",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/saoudrizwan/Disk.git",
-      "state" : {
-        "revision" : "b0cb4fdf23e51849cc2460bdc6de795c3bcca99d",
-        "version" : "0.6.4"
-      }
-    },
     {
       "identity" : "swift-protobuf",
       "kind" : "remoteSourceControl",

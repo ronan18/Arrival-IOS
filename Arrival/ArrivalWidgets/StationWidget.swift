@@ -10,7 +10,13 @@ import WidgetKit
 struct StationWidget: Widget {
     private static let name = "Your Station"
     private static let description = "The next trains at a station you choose, or where you usually get on."
-    private static let families: [WidgetFamily] = [.systemSmall, .systemMedium, .accessoryRectangular]
+    private static var families: [WidgetFamily] {
+        #if os(macOS)
+        return [.systemSmall, .systemMedium]
+        #else
+        return [.systemSmall, .systemMedium, .accessoryRectangular]
+        #endif
+    }
     
     var body: some WidgetConfiguration {
         // Widgets with something to pick are new in iOS 17
@@ -34,10 +40,18 @@ struct StationWidgetView: View {
     private var family: WidgetFamily {
         return self.shownFamily ?? self.environmentFamily
     }
+    /// Whether it's on the Lock Screen, which Macs don't have widgets on.
+    private var isAccessory: Bool {
+        #if os(macOS)
+        return false
+        #else
+        return self.family == .accessoryRectangular
+        #endif
+    }
     var body: some View {
         let trains = self.entry.snapshot?.trains(at: self.entry.date) ?? []
         Group {
-            if (self.family == .accessoryRectangular) {
+            if (self.isAccessory) {
                 self.list(trains.prefix(2)).accessoryBackground()
             } else {
                 self.list(trains.prefix(self.family == .systemSmall ? 3 : 4)).widgetBackground()
@@ -45,7 +59,7 @@ struct StationWidgetView: View {
         }.widgetURL(self.entry.snapshot?.station.map({ LiveLink.station($0.id, to: nil, tapped: [.widgetStation]) }))
     }
     @ViewBuilder private func list(_ trains: ArraySlice<WidgetSnapshot.Train>) -> some View {
-        let isAccessory = self.family == .accessoryRectangular
+        let isAccessory = self.isAccessory
         if let station = self.entry.snapshot?.station {
             VStack(alignment: .leading, spacing: isAccessory ? 1 : 6) {
                 HStack(alignment: .firstTextBaseline) {

@@ -3,13 +3,16 @@
 //  Arrival
 //
 
+#if !os(macOS)
 import ActivityKit
+#endif
 import ArrivalLive
 import Foundation
 
 // What Live Activities show. The app starts them and the ArrivalWidgets extension draws them, so both include this file.
 // The server names these by hand, so renaming anything here breaks updates.
 
+#if !os(macOS)
 /// A trip. Only what stays the same: the rest is in its status.
 struct TripAttributes: ActivityAttributes, Hashable {
     typealias ContentState = LiveTripStatus
@@ -52,6 +55,7 @@ struct StationAttributes: ActivityAttributes, Hashable {
         return self.direction.map({ $0 == .north ? "Northbound" : "Southbound" })
     }
 }
+#endif
 
 /// Where tapping a Live Activity or a widget goes.
 enum LiveLink {

@@ -1383,4 +1383,18 @@ final class WatchMessagesTests: XCTestCase {
         // For another number of trains, such as from before the trip changed
         XCTAssertEqual(trip.updated(with: [nil], at: 1500), trip)
     }
+    func testKeepsTimesByThePhonesLocationForAWhile() {
+        let own = LiveTrain(stops: ["EMBR": .init(arrives: 2200, departs: 2200, isLive: true)], asOf: 1100), server = LiveTrain(stops: ["EMBR": .init(arrives: 1950, departs: 1950, isLive: true)], asOf: 1200)
+        let other = LiveTrain(stops: ["DALY": .init(arrives: 3100, isLive: true)], asOf: 1200)
+        var trip = self.trip(boarded: true)
+        trip.trains = [own, nil]
+        trip.located = .init(leg: 0, until: 1340)
+        let updated = trip.updated(with: [server, other], at: 1200)
+        XCTAssertEqual(updated.trains[0]?.stops["EMBR"]?.arrives, 2200)
+        // The next train doesn't go by the phone
+        XCTAssertEqual(updated.trains[1]?.stops["DALY"]?.arrives, 3100)
+        XCTAssertEqual(trip.updated(with: [nil, nil], at: 1200).trains[0]?.stops["EMBR"]?.isLive, true)
+        XCTAssertEqual(trip.updated(with: [LiveTrain(isCanceled: true), nil], at: 1200).trains[0]?.isCanceled, true)
+        XCTAssertEqual(trip.updated(with: [server, other], at: 1340).trains[0]?.stops["EMBR"]?.arrives, 1950)
+    }
 }

@@ -11,7 +11,14 @@ struct NextTripWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: WidgetKind.nextTrip, provider: SnapshotProvider()) {entry in
             NextTripView(entry: entry)
-        }.configurationDisplayName("Next Trip").description("The trip you usually take around this time, and when to leave.").supportedFamilies([.systemSmall, .systemMedium, .accessoryRectangular, .accessoryInline, .accessoryCircular])
+        }.configurationDisplayName("Next Trip").description("The trip you usually take around this time, and when to leave.").supportedFamilies(Self.families)
+    }
+    private static var families: [WidgetFamily] {
+        #if os(macOS)
+        return [.systemSmall, .systemMedium]
+        #else
+        return [.systemSmall, .systemMedium, .accessoryRectangular, .accessoryInline, .accessoryCircular]
+        #endif
     }
 }
 
@@ -41,18 +48,21 @@ struct NextTripView: View {
     var body: some View {
         Group {
             switch self.family {
+            #if !os(macOS)
             case .accessoryInline:
                 self.inline
             case .accessoryCircular:
                 self.circular.accessoryBackground()
             case .accessoryRectangular:
                 self.rectangular.accessoryBackground()
+            #endif
             default:
                 self.home.widgetBackground()
             }
         }.widgetURL(self.trip.map({ LiveLink.station($0.from, to: $0.to, tapped: $0.isReturn ? [.widgetTrip, .widgetReturn] : [.widgetTrip]) }))
     }
     
+    #if !os(macOS)
     @ViewBuilder private var inline: some View {
         if let trip = self.trip, let next = self.journeys.first {
             Text("\(self.shortDay(trip).map({ $0 + " " }) ?? "")\(self.clock(next.departs)) to \(trip.toName)").privacySensitive()
@@ -88,6 +98,7 @@ struct NextTripView: View {
             Text("Choose destinations in Arrival to see trips here").font(.caption)
         }
     }
+    #endif
     @ViewBuilder private var home: some View {
         if let trip = self.trip, let next = self.journeys.first {
             let isSmall = self.family == .systemSmall

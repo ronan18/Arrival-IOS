@@ -10,7 +10,7 @@ import SwiftUI
 
 // What people can ask Arrival for. Titles and descriptions are how Siri works out which one to use.
 
-@available(iOS 27.0, *)
+@available(iOS 27.0, macOS 27.0, *)
 struct NextTrainsIntent: AppIntent, PredictableIntent {
     static let title: LocalizedStringResource = "Get Next Trains"
     static let description = IntentDescription("Gets when the next BART trains leave a station, with live delays. Can be only for one line, such as the yellow line, or one direction. Use this for departures, not for planning a trip with changes.", categoryName: "Trains")
@@ -61,7 +61,7 @@ struct NextTrainsIntent: AppIntent, PredictableIntent {
     }
 }
 
-@available(iOS 27.0, *)
+@available(iOS 27.0, macOS 27.0, *)
 struct PlanTripIntent: AppIntent, PredictableIntent {
     static let title: LocalizedStringResource = "Plan BART Trip"
     static let description = IntentDescription("Plans a trip between two BART stations, including any changes of train. Can be for now, for leaving at a time, or for arriving by a time.", categoryName: "Trips")
@@ -120,7 +120,7 @@ struct PlanTripIntent: AppIntent, PredictableIntent {
     }
 }
 
-@available(iOS 27.0, *)
+@available(iOS 27.0, macOS 27.0, *)
 struct TrainArrivalIntent: AppIntent {
     static let title: LocalizedStringResource = "Get Train Arrival Time"
     static let description = IntentDescription("Gets when one particular BART train, such as the one on screen, gets to a station further along its line.", categoryName: "Trains")
@@ -145,7 +145,7 @@ struct TrainArrivalIntent: AppIntent {
     }
 }
 
-@available(iOS 27.0, *)
+@available(iOS 27.0, macOS 27.0, *)
 struct ServiceAlertsIntent: AppIntent {
     static let title: LocalizedStringResource = "Check BART Alerts"
     static let description = IntentDescription("Gets BART's current service alerts, such as delays and planned track work.", categoryName: "Alerts")
@@ -163,7 +163,7 @@ struct ServiceAlertsIntent: AppIntent {
 }
 
 /// Siri supports opening things in every app, so this works without the rest of the Siri AI preview.
-@available(iOS 27.0, *)
+@available(iOS 27.0, macOS 27.0, *)
 @AppIntent(schema: .system.open)
 struct OpenStationIntent: OpenIntent {
     static let title: LocalizedStringResource = "Open BART Station"
@@ -176,12 +176,16 @@ struct OpenStationIntent: OpenIntent {
     func perform() async throws -> some IntentResult {
         Usage.count(.siriOpen)
         try await ArrivalDataManager.shared.prepare()
+        #if os(macOS)
+        TransitService.shared.open(from: try self.target.stop().stopId)
+        #else
         await AppState.shared.open(try self.target.stop())
+        #endif
         return .result()
     }
 }
 
-@available(iOS 27.0, *)
+@available(iOS 27.0, macOS 27.0, *)
 @AppIntent(schema: .system.searchInApp)
 struct SearchStationsIntent: ShowInAppSearchResultsIntent {
     static let title: LocalizedStringResource = "Search BART Stations"
@@ -191,23 +195,27 @@ struct SearchStationsIntent: ShowInAppSearchResultsIntent {
     @MainActor
     func perform() async throws -> some IntentResult {
         Usage.count(.siriSearch)
+        #if os(macOS)
+        TransitService.shared.open(search: self.criteria.term)
+        #else
         AppState.shared.search(for: self.criteria.term)
+        #endif
         return .result()
     }
 }
 
 // Actions of Arrival's own, which Siri AI can use from iOS 27.3. This also takes the App Shortcuts away from Siri where
 // that is available, so everything they can do has to be here.
-@available(iOS 27.3, *)
+@available(iOS 27.3, macOS 27.3, *)
 extension NextTrainsIntent: ToolIntent {}
-@available(iOS 27.3, *)
+@available(iOS 27.3, macOS 27.3, *)
 extension PlanTripIntent: ToolIntent {}
-@available(iOS 27.3, *)
+@available(iOS 27.3, macOS 27.3, *)
 extension TrainArrivalIntent: ToolIntent {}
-@available(iOS 27.3, *)
+@available(iOS 27.3, macOS 27.3, *)
 extension ServiceAlertsIntent: ToolIntent {}
 
-@available(iOS 27.0, *)
+@available(iOS 27.0, macOS 27.0, *)
 enum StationFinder {
     /// The station that was asked for, or else the closest one. Asks if there is no telling which that is.
     @MainActor
@@ -227,7 +235,7 @@ enum StationFinder {
 }
 
 /// Phrases that work with Siri on every iPhone with iOS 27, and actions for Spotlight and the Action button.
-@available(iOS 27.0, *)
+@available(iOS 27.0, macOS 27.0, *)
 struct ArrivalShortcuts: AppShortcutsProvider {
     static let shortcutTileColor: ShortcutTileColor = .blue
     static var appShortcuts: [AppShortcut] {
@@ -248,6 +256,8 @@ struct ArrivalShortcuts: AppShortcutsProvider {
             "Plan a trip to \(\.$destination) in \(.applicationName)",
             "How do I get to \(\.$destination) with \(.applicationName)"
         ], shortTitle: "Plan a Trip", systemImageName: "point.topleft.down.to.point.bottomright.curvepath")
+        #if !os(macOS)
+        // Trips are only followed on an iPhone
         AppShortcut(intent: TripStatusIntent(), phrases: [
             "What's my next stop in \(.applicationName)",
             "When do I get there in \(.applicationName)",
@@ -263,6 +273,7 @@ struct ArrivalShortcuts: AppShortcutsProvider {
             "End my trip in \(.applicationName)",
             "Stop my trip in \(.applicationName)"
         ], shortTitle: "End Trip", systemImageName: "stop.circle.fill")
+        #endif
         AppShortcut(intent: ServiceAlertsIntent(), phrases: [
             "Check for delays in \(.applicationName)",
             "Are there BART delays in \(.applicationName)",

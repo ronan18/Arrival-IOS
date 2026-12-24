@@ -34,8 +34,12 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     
     var access: LocationAccess {
         switch self.manager.authorizationStatus {
-        case .authorizedWhenInUse, .authorizedAlways:
+        case .authorizedAlways:
             return .allowed
+        #if !os(macOS)
+        case .authorizedWhenInUse:
+            return .allowed
+        #endif
         case .notDetermined:
             return .notAsked
         default:

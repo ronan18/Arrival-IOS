@@ -133,6 +133,17 @@ final class LiveUpdates: ObservableObject {
         self.isAlertedByApp = isAlerted
         self.changeTrip(plan)
     }
+    private var timedByAppUntil: Int? = nil
+    /// Call now and then while the times go by where the phone is. The server doesn't know that, and would change them back. It takes over again a few
+    /// minutes after the last call. Nothing about where the phone is gets sent.
+    func keepTimes() {
+        let now = Int(Date.now.timeIntervalSince1970)
+        guard self.hasTrip, let plan = self.tripPlan, (self.timedByAppUntil ?? 0) - now < LiveRequest.longestTimedByApp / 2 else {
+            return
+        }
+        self.timedByAppUntil = now + LiveRequest.longestTimedByApp
+        self.changeTrip(plan)
+    }
     /// How to say that a train is late. Nil until that is known.
     private var delayAlerts: LiveDelayAlerts? = nil
     func setDelayAlerts(_ alerts: LiveDelayAlerts) {
@@ -146,7 +157,7 @@ final class LiveUpdates: ObservableObject {
     }
     private var sending: Task<Void, Never>? = nil
     private func tripRequest(_ plan: LiveTripPlan) -> (String) -> LiveRequest {
-        return {[weak self] token in LiveRequest(token: token, isDevelopment: LiveServer.isDevelopment, channel: Usage.channel, trip: self?.tripPlan ?? plan, isAlertedByApp: self?.isAlertedByApp, delays: self?.delayAlerts ?? TripDelays.alerts) }
+        return {[weak self] token in LiveRequest(token: token, isDevelopment: LiveServer.isDevelopment, channel: Usage.channel, trip: self?.tripPlan ?? plan, isAlertedByApp: self?.isAlertedByApp, timedByAppUntil: self?.timedByAppUntil, delays: self?.delayAlerts ?? TripDelays.alerts) }
     }
     /// Has the server follow other trains.
     func changeTrip(_ plan: LiveTripPlan) {
@@ -195,6 +206,7 @@ final class LiveUpdates: ObservableObject {
         await self.sending?.value
     }
     func endTrips(with status: LiveTripStatus?) async {
+        self.timedByAppUntil = nil
         self.tripPlan = nil
         self.isTripUnsent = false
         self.unregister(Self.tripKey)

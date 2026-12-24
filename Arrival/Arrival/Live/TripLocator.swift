@@ -55,12 +55,20 @@ final class TripLocator: NSObject, CLLocationManagerDelegate {
     /// Being exact uses more battery, so that is only for when a train is about to leave or just did, and to see how it moves.
     /// - Parameter isRiding: whether someone is on a train.
     func needsAccuracy(_ isNeeded: Bool, isRiding: Bool) {
-        let accuracy = isNeeded || (isRiding && RideSharing.isFollowing && !self.isBatteryLow) ? kCLLocationAccuracyNearestTenMeters : kCLLocationAccuracyKilometer
+        self.isExact = isNeeded || (isRiding && RideSharing.isFollowing && !self.isBatteryLow)
+        let accuracy = self.isExact ? kCLLocationAccuracyNearestTenMeters : kCLLocationAccuracyKilometer
         if (self.manager.desiredAccuracy != accuracy) {
             self.manager.desiredAccuracy = accuracy
         }
     }
     
+    private(set) var isExact = false
+    /// From 0 to 1. Nil while it's charging, or if it isn't known.
+    var battery: Double? {
+        let device = UIDevice.current
+        device.isBatteryMonitoringEnabled = true
+        return device.batteryState == .unplugged && device.batteryLevel >= 0 ? Double(device.batteryLevel) : nil
+    }
     private var isBatteryLow: Bool {
         let device = UIDevice.current
         device.isBatteryMonitoringEnabled = true

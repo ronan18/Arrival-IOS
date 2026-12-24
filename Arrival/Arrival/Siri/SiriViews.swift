@@ -83,7 +83,7 @@ struct SiriAlertsView: View {
 }
 
 /// How a train looks in Siri AI's answers.
-@available(iOS 27.3, *)
+@available(iOS 27.3, macOS 27.3, *)
 extension TrainEntity: SnippetRepresentableEntity {
     static var snippet: some EntitySnippetContent<Self> {
         CardSnippet(supportedFamilies: [.compact, .standard]) {train, _ in
@@ -96,7 +96,7 @@ extension View {
     /// Tells Siri which station this shows, so people can ask about "this station".
     @ViewBuilder
     func siriStation(_ id: String?) -> some View {
-        if #available(iOS 27.0, *) {
+        if #available(iOS 27.0, macOS 27.0, *) {
             self.appEntityIdentifier(id.map({ EntityIdentifier(for: StationEntity.self, identifier: $0) }))
         } else {
             self
@@ -105,7 +105,7 @@ extension View {
     /// Tells Siri which train this shows, so people can ask about "this train".
     @ViewBuilder
     func siriTrain(_ stopTimeId: String?, on day: Date?) -> some View {
-        if #available(iOS 27.0, *) {
+        if #available(iOS 27.0, macOS 27.0, *) {
             self.appEntityIdentifier(stopTimeId.map({ EntityIdentifier(for: TrainEntity.self, identifier: ArrivalDataManager.departureId($0, on: day ?? .now)) }))
         } else {
             self
@@ -113,7 +113,7 @@ extension View {
     }
     @ViewBuilder
     func siriAlert(_ id: String) -> some View {
-        if #available(iOS 27.0, *) {
+        if #available(iOS 27.0, macOS 27.0, *) {
             self.appEntityIdentifier(EntityIdentifier(for: AlertEntity.self, identifier: id))
         } else {
             self

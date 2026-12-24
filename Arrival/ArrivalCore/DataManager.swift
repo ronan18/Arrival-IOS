@@ -119,15 +119,15 @@ public class ArrivalDataManager {
     /// Predictions soon stop being live, but a late train is usually still late a while after. Older than that, they
     /// are worse than none.
     var recentRealtime: RealtimeUpdates? {
-        return self.realtime.flatMap({ Self.isUsable($0.day) ? $0 : nil })
+        return self.realtime.flatMap({ self.isUsable($0.day) ? $0 : nil })
     }
     /// Whether BART made its predictions recently enough to call them live.
     var isRealtimeLive: Bool {
-        return (self.realtime?.day.timeIntervalSinceNow ?? -.infinity) > -5 * 60
+        return (self.realtime?.day.timeIntervalSince(self.clock()) ?? -.infinity) > -5 * 60
     }
     /// How late a train is expected to be at one of its stops. BART only predicts today's trains.
     func delay(of stopTimeId: String, on serviceDay: Date) -> RealtimeUpdates.Delay? {
-        return serviceDay.isInCurrentServiceDay ? self.recentRealtime?.delays[stopTimeId] : nil
+        return self.isToday(serviceDay) ? self.recentRealtime?.delays[stopTimeId] : nil
     }
     /// The same, but goes by the stop before if BART says nothing about this one. It never does for SFO on the trains that go on to
     /// Millbrae, for example. Station boards and trip plans do this too.
@@ -135,7 +135,7 @@ public class ArrivalDataManager {
         if let known = self.delay(of: stopTimeId, on: serviceDay) {
             return known
         }
-        guard serviceDay.isInCurrentServiceDay, let realtime = self.recentRealtime, let stops = self.schedule?.db.stopTimes.byTripID(trip), let index = stops.firstIndex(where: { $0.id == stopTimeId }) else {
+        guard self.isToday(serviceDay), let realtime = self.recentRealtime, let stops = self.schedule?.db.stopTimes.byTripID(trip), let index = stops.firstIndex(where: { $0.id == stopTimeId }) else {
             return nil
         }
         // The trains on both sides of Pittsburg/Bay Point have the same trip, but the one from Antioch being late says nothing about the other
@@ -149,18 +149,23 @@ public class ArrivalDataManager {
     }
     /// Whether BART has canceled a train, or nil if there are no recent predictions for that day.
     func isCanceled(tripId: String, on serviceDay: Date) -> Bool? {
-        guard serviceDay.isInCurrentServiceDay, let realtime = self.recentRealtime else {
+        guard self.isToday(serviceDay), let realtime = self.recentRealtime else {
             return nil
         }
         return realtime.cancelledTrips.contains(tripId)
     }
     /// Whether a train won't stop at one of its stops.
     func isSkipped(stopTimeId: String, on serviceDay: Date) -> Bool {
-        return serviceDay.isInCurrentServiceDay && self.recentRealtime?.skippedStops.contains(stopTimeId) == true
+        return self.isToday(serviceDay) && self.recentRealtime?.skippedStops.contains(stopTimeId) == true
     }
-    private static func isUsable(_ predicted: Date) -> Bool {
-        return predicted.timeIntervalSinceNow > -30 * 60
+    private func isUsable(_ predicted: Date) -> Bool {
+        return predicted.timeIntervalSince(self.clock()) > -30 * 60
     }
+    private func isToday(_ serviceDay: Date) -> Bool {
+        return serviceDay.isInServiceDay(of: self.clock())
+    }
+    /// The time that predictions are looked at. Tests go back to when theirs were recorded.
+    var clock: () -> Date = { .now }
     /// What BART sent last, to go through again when there is more of the schedule to match it with.
     private var lastFeed: TransitRealtime_FeedMessage? = nil
     private var realtimeUpdate: Task<Void, Never>? = nil
@@ -193,18 +198,19 @@ public class ArrivalDataManager {
             if (result == .updated) {
                 self.lastRealtimeUpdate = .now
             }
-            return self.lastFeed.map(Self.madeAt)
+            return self.lastFeed.map(self.madeAt)
         }
         // Without a connection the last ones stay, until they are too old
         if (self.realtime != nil && self.recentRealtime == nil) {
             self.realtime = nil
             await self.rtUpdateHandler(RealtimeState())
         }
-        await self.rtSourceHandler(Self.source(after: result, saved: made.flatMap({ Self.isUsable($0) ? $0 : nil })))
+        await self.rtSourceHandler(Self.source(after: result, saved: made.flatMap({ self.isUsable($0) ? $0 : nil })))
     }
     /// BART says when it made its predictions, which can be a while ago if something is wrong on its side.
-    private static func madeAt(_ feed: TransitRealtime_FeedMessage) -> Date {
-        return feed.header.hasTimestamp ? min(Date(timeIntervalSince1970: TimeInterval(feed.header.timestamp)), .now) : .now
+    private func madeAt(_ feed: TransitRealtime_FeedMessage) -> Date {
+        let now = self.clock()
+        return feed.header.hasTimestamp ? min(Date(timeIntervalSince1970: TimeInterval(feed.header.timestamp)), now) : now
     }
     private static func source(after result: RealtimeResult, saved: Date?) -> RealtimeSource {
         let age = saved.map({ -$0.timeIntervalSinceNow }) ?? .infinity
@@ -227,12 +233,26 @@ public class ArrivalDataManager {
     private static var scheduleDirectory: URL {
         return self.sharedDirectory.appendingPathComponent("Schedule", isDirectory: true)
     }
-    /// Where Arrival's own files are kept.
-    static var sharedDirectory: URL {
-        let files = FileManager.default
-        return files.containerURL(forSecurityApplicationGroupIdentifier: "group.com.ronanfuruta.arrival")
-            ?? files.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    private static var supportDirectory: URL {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        #if os(macOS)
+        // Without a sandbox every app shares that folder
+        return support.appendingPathComponent("Arrival", isDirectory: true)
+        #else
+        return support
+        #endif
     }
+    /// Where Arrival's own files are kept.
+    static let sharedDirectory: URL = {
+        let shared = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.com.ronanfuruta.arrival")
+        #if os(macOS)
+        // A Mac names the folder even if this app isn't allowed to use it
+        guard let folder = shared, (try? Data().write(to: folder.appendingPathComponent(".arrival-mac"))) != nil else {
+            return ArrivalDataManager.supportDirectory
+        }
+        #endif
+        return shared ?? ArrivalDataManager.supportDirectory
+    }()
     
     /// The app uses `shared`. Tests make their own, so they don't get in its way.
     init(directory: URL = ArrivalDataManager.scheduleDirectory, realtime: RTManager = RTManager(directory: ArrivalDataManager.sharedDirectory.appendingPathComponent("Live", isDirectory: true)), feed: GTFSFeedStore? = nil, correctionFile: URL = ArrivalDataManager.sharedDirectory.appendingPathComponent("Live/correction.json")) {
@@ -449,6 +469,9 @@ public class ArrivalDataManager {
     public func routeColor(id: String) -> String? {
         return self.schedule?.db.routes.byRouteID(id)?.routeColor
     }
+    func routeNamed(_ id: String) -> Route? {
+        return self.schedule?.db.routes.byRouteID(id)
+    }
     public func route(id: String) async -> Route? {
         return self.schedule?.db.routes.byRouteID(id)
     }
@@ -552,8 +575,8 @@ public class ArrivalDataManager {
              // Without a schedule yet, it is used as soon as there is one to match it with
              return
          }
-         let predicted = Self.madeAt(feedMessage)
-         guard Self.isUsable(predicted) else {
+         let predicted = self.madeAt(feedMessage)
+         guard self.isUsable(predicted) else {
              print("ignoring old realtime updates from", predicted)
              return
          }
@@ -828,7 +851,7 @@ public struct TripPlan: Identifiable {
     }
     
     /// The stations that only the train between Pittsburg/Bay Point and Antioch serves.
-    static let connectorStations: Set<String> = ["PCTR", "ANTC"]
+    static let connectorStations = TrainRules.shuttleStations
     
     /// Whether someone staying on the same trip has to change trains between two stops.
     private static func changesToConnector(_ arriving: Connection, _ leaving: Connection) -> Bool {

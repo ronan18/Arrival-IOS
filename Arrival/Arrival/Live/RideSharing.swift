@@ -10,7 +10,8 @@ import Foundation
 ///
 /// On unless someone turns it off or doesn't let trips use their location, and only while the server wants it for this kind of build. What is
 /// sent is where the train was between two stations. Where someone was before and after it isn't, and nothing says who sent it, or that two
-/// stretches came from the same phone. See `RideStretch`, `RideReport` and `RideScore`.
+/// stretches came from the same phone. Up to two stretches at each end are left out, because often there is only one phone on a train, and then the
+/// first and last would say where someone got on and off. See `RideCover`, `RideStretch`, `RideReport` and `RideScore`.
 ///
 /// There often is no signal underground, so everything here can fail at any time. Nothing ever waits for it.
 @MainActor
@@ -102,24 +103,44 @@ final class RideSharing: ObservableObject {
         if (self.follower?.leg.trip != leg.trip || self.follower?.leg.day != leg.day || self.follower?.leg.stops.map(\.station) != leg.stops.map(\.station)) {
             self.finish()
             self.follower = RideFollower(leg: leg)
+            _ = self.cover(for: leg)
         }
         for spot in spots {
             if let ride = self.follower?.add(spot) {
                 TripLog.add("RIDE \(ride.from) > \(ride.to), \(ride.places.count) points")
-                self.send([.ride(ride)])
+                self.send(ride, on: leg)
             }
         }
     }
-    func add(_ scores: [RideScore]) {
+    /// - Parameter leg: the train that they are about.
+    func add(_ scores: [RideScore], on leg: LiveTripPlan.Leg) {
         for score in scores {
             TripLog.add("SCORE \(score.station): \(score.looks.map({ "\($0.made - score.looks[0].made) s: \(TripLog.time($0.base)) or \(TripLog.time($0.own))\($0.isGood ? "" : " carried on")" }).joined(separator: ", "))")
         }
-        self.send(scores.map({ .score($0) }))
+        let cover = self.cover(for: leg)
+        self.send(scores.filter({ cover.shares(to: $0.station) }).map({ .score($0) }))
+    }
+    private func send(_ ride: RideStretch, on leg: LiveTripPlan.Leg) {
+        if (self.cover(for: leg).shares(to: ride.to)) {
+            self.send([.ride(ride)])
+        }
+    }
+    private static let coversKey = "rideCovers"
+    /// Which part of the last few trains to share. Kept, because another part after the app was closed would narrow down where someone got on and off.
+    private var covers = UserDefaults.standard.data(forKey: coversKey).flatMap({ try? JSONDecoder().decode([RideCover].self, from: $0) }) ?? []
+    private func cover(for leg: LiveTripPlan.Leg) -> RideCover {
+        if let known = self.covers.first(where: { $0.isFor(leg) }) {
+            return known
+        }
+        let cover = RideCover(leg: leg)
+        self.covers = (self.covers + [cover]).suffix(4)
+        UserDefaults.standard.set(try? JSONEncoder().encode(self.covers), forKey: Self.coversKey)
+        return cover
     }
     /// Call when the train or the trip is over.
     func finish() {
-        if let ride = self.follower?.finish() {
-            self.send([.ride(ride)])
+        if let follower = self.follower, let ride = self.follower?.finish() {
+            self.send(ride, on: follower.leg)
         }
         self.follower = nil
         self.stretch = nil
@@ -180,7 +201,16 @@ final class RideSharing: ObservableObject {
     // MARK: Right now
     
     /// The stretch that reports are about, and its made-up id.
-    private var stretch: (key: String, id: UUID)? = nil
+    private struct Stretch: Codable {
+        let key: String, id: UUID
+    }
+    private static let stretchKey = "rideStretch"
+    /// Kept, or this phone would look like a second one after the app is started again.
+    private var stretch: Stretch? = UserDefaults.standard.data(forKey: stretchKey).flatMap({ try? JSONDecoder().decode(Stretch.self, from: $0) }) {
+        didSet {
+            UserDefaults.standard.set(self.stretch.flatMap({ try? JSONEncoder().encode($0) }), forKey: Self.stretchKey)
+        }
+    }
     private var lastReport = Date.distantPast
     private var isReporting = false
     /// Tells the server where the train is, if that is known. Call when the phone's radio is on anyway. What doesn't get through is of no use
@@ -188,12 +218,12 @@ final class RideSharing: ObservableObject {
     func report(_ estimator: RideEstimator) {
         let now = Int(Date.now.timeIntervalSince1970)
         // Not the ones that wait for a fetch that is a little early
-        guard Self.isOn, !self.isReporting, self.lastReport.timeIntervalSinceNow < -Double(RideReport.pace - 5), let server = LiveServer.shared, let found = estimator.report(id: UUID(), at: now) else {
+        guard Self.isOn, !self.isReporting, self.lastReport.timeIntervalSinceNow < -Double(RideReport.pace - 5), let server = LiveServer.shared, let found = estimator.report(id: UUID(), at: now), self.cover(for: estimator.leg).shares(to: found.to) else {
             return
         }
         let key = "\(found.trip) \(found.day) \(found.from) \(found.to)"
         if (self.stretch?.key != key) {
-            self.stretch = (key, found.id)
+            self.stretch = Stretch(key: key, id: found.id)
         }
         guard let id = self.stretch?.id, let report = estimator.report(id: id, at: now) else {
             return

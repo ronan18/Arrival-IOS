@@ -59,6 +59,10 @@ final class WatchLink: NSObject {
             return false
         }
         let now = Int(new.made)
+        // Or the watch would go by the server after a while, although nothing has changed
+        if let located = trip.located, located.leg != before.located?.leg || (before.located?.until ?? 0) - now < LiveRequest.longestTimedByApp / 2 {
+            return true
+        }
         return trip.status(at: now).change(from: before.status(at: now)) != .none
     }
     private func state() -> WatchState {
@@ -91,7 +95,10 @@ final class WatchLink: NSObject {
         }
         switch request {
         case .state:
-            _ = await ActiveTrip.shared.latest()
+            // While a trip is being followed, everything is there already. Loading it again can take longer than the watch waits
+            if (!ActiveTrip.shared.isFollowing) {
+                _ = await ActiveTrip.shared.latest()
+            }
         case .board(let station):
             return WatchReply(board: await self.board(of: station))
         case .answer(let answer):

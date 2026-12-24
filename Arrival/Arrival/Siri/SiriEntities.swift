@@ -11,7 +11,7 @@ import CoreSpotlight
 
 // What Siri, Spotlight and Shortcuts know about BART.
 
-@available(iOS 27.0, *)
+@available(iOS 27.0, macOS 27.0, *)
 struct StationEntity: IndexedEntity {
     static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "BART Station", numericFormat: "\(placeholder: .int) BART stations", synonyms: ["Station", "Train Station", "Stop"])
     static let defaultQuery = StationQuery()
@@ -53,7 +53,7 @@ struct StationEntity: IndexedEntity {
     }
 }
 
-@available(iOS 27.0, *)
+@available(iOS 27.0, macOS 27.0, *)
 struct StationQuery: EntityStringQuery {
     func entities(for identifiers: [String]) async throws -> [StationEntity] {
         try await ArrivalDataManager.shared.prepare()
@@ -70,7 +70,7 @@ struct StationQuery: EntityStringQuery {
 }
 
 /// A train that is about to leave a station.
-@available(iOS 27.0, *)
+@available(iOS 27.0, macOS 27.0, *)
 struct TrainEntity: AppEntity {
     static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "BART Train", numericFormat: "\(placeholder: .int) BART trains")
     static let defaultQuery = TrainQuery()
@@ -102,7 +102,7 @@ struct TrainEntity: AppEntity {
     }
 }
 
-@available(iOS 27.0, *)
+@available(iOS 27.0, macOS 27.0, *)
 struct TrainQuery: EntityQuery {
     func entities(for identifiers: [String]) async throws -> [TrainEntity] {
         try await ArrivalDataManager.shared.prepare()
@@ -116,7 +116,7 @@ struct TrainQuery: EntityQuery {
     }
 }
 
-@available(iOS 27.0, *)
+@available(iOS 27.0, macOS 27.0, *)
 struct AlertEntity: AppEntity {
     static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "BART Alert", numericFormat: "\(placeholder: .int) BART alerts", synonyms: ["Delay", "Service Advisory"])
     static let defaultQuery = AlertQuery()
@@ -140,7 +140,7 @@ struct AlertEntity: AppEntity {
     }
 }
 
-@available(iOS 27.0, *)
+@available(iOS 27.0, macOS 27.0, *)
 struct AlertQuery: EntityQuery {
     func entities(for identifiers: [String]) async throws -> [AlertEntity] {
         return await BARTAlert.current().alerts.filter({ identifiers.contains($0.id) }).map(AlertEntity.init)
@@ -151,7 +151,7 @@ struct AlertQuery: EntityQuery {
 }
 
 /// A trip that was just planned.
-@available(iOS 27.0, *)
+@available(iOS 27.0, macOS 27.0, *)
 struct TripEntity: TransientAppEntity {
     static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "BART Trip", numericFormat: "\(placeholder: .int) BART trips")
     
@@ -182,7 +182,7 @@ struct TripEntity: TransientAppEntity {
     }
 }
 
-@available(iOS 27.0, *)
+@available(iOS 27.0, macOS 27.0, *)
 enum DirectionOption: String, AppEnum {
     case north
     case south
@@ -193,7 +193,7 @@ enum DirectionOption: String, AppEnum {
     }
 }
 
-@available(iOS 27.0, *)
+@available(iOS 27.0, macOS 27.0, *)
 enum LineOption: String, AppEnum {
     case yellow
     case orange
@@ -264,31 +264,31 @@ private extension Route {
 }
 
 // Describes properties to Siri from iOS 27.3, which is the first version that can. Before that they only have a title.
-@available(iOS 27.0, *)
+@available(iOS 27.0, macOS 27.0, *)
 extension EntityProperty {
     convenience init(title: LocalizedStringResource, description: LocalizedStringResource) where Value.ValueType == String {
-        if #available(iOS 27.3, *) {
+        if #available(iOS 27.3, macOS 27.3, *) {
             self.init(title: title, description: description, authenticationPolicy: nil, visibility: nil)
         } else {
             self.init(title: title)
         }
     }
     convenience init(title: LocalizedStringResource, description: LocalizedStringResource) where Value.ValueType == Date {
-        if #available(iOS 27.3, *) {
+        if #available(iOS 27.3, macOS 27.3, *) {
             self.init(title: title, description: description, authenticationPolicy: nil, visibility: nil)
         } else {
             self.init(title: title)
         }
     }
     convenience init(title: LocalizedStringResource, description: LocalizedStringResource) where Value.ValueType == Bool {
-        if #available(iOS 27.3, *) {
+        if #available(iOS 27.3, macOS 27.3, *) {
             self.init(title: title, description: description, authenticationPolicy: nil, visibility: nil)
         } else {
             self.init(title: title)
         }
     }
     convenience init(title: LocalizedStringResource, description: LocalizedStringResource) where Value.ValueType == URL {
-        if #available(iOS 27.3, *) {
+        if #available(iOS 27.3, macOS 27.3, *) {
             self.init(title: title, description: description, authenticationPolicy: nil, visibility: nil)
         } else {
             self.init(title: title)

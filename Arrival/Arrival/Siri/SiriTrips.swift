@@ -10,7 +10,7 @@ import ArrivalLive
 // What people can ask about the trip they're on.
 
 /// The trip someone is on right now.
-@available(iOS 27.0, *)
+@available(iOS 27.0, macOS 27.0, *)
 struct CurrentTripEntity: TransientAppEntity {
     static let typeDisplayRepresentation = TypeDisplayRepresentation(name: "Current BART Trip")
     
@@ -54,7 +54,7 @@ struct CurrentTripEntity: TransientAppEntity {
     }
 }
 
-@available(iOS 27.0, *)
+@available(iOS 27.0, macOS 27.0, *)
 struct TripStatusIntent: AppIntent {
     static let title: LocalizedStringResource = "Get My Trip"
     static let description = IntentDescription("Gets how the BART trip someone is on right now is going: their next stop, where to get off or change trains, the platform, and when they get there. Use this for questions about \"my trip\", \"my stop\" or \"when do I get there\".", categoryName: "Trips")
@@ -71,7 +71,7 @@ struct TripStatusIntent: AppIntent {
 }
 
 /// Opens Arrival, because following a trip can only start while it is on screen.
-@available(iOS 27.0, *)
+@available(iOS 27.0, macOS 27.0, *)
 struct StartTripIntent: AppIntent {
     static let title: LocalizedStringResource = "Start BART Trip"
     static let description = IntentDescription("Starts following a BART trip in Arrival, which tells someone which train to take and when to get off. Leaves now. Use this when they are setting off, and planning a trip when they only want to know the times.", categoryName: "Trips")
@@ -117,7 +117,7 @@ struct StartTripIntent: AppIntent {
     }
 }
 
-@available(iOS 27.0, *)
+@available(iOS 27.0, macOS 27.0, *)
 struct EndTripIntent: AppIntent {
     static let title: LocalizedStringResource = "End BART Trip"
     static let description = IntentDescription("Stops following the BART trip someone is on in Arrival.", categoryName: "Trips")
@@ -134,9 +134,9 @@ struct EndTripIntent: AppIntent {
     }
 }
 
-@available(iOS 27.3, *)
+@available(iOS 27.3, macOS 27.3, *)
 extension TripStatusIntent: ToolIntent {}
-@available(iOS 27.3, *)
+@available(iOS 27.3, macOS 27.3, *)
 extension StartTripIntent: ToolIntent {}
-@available(iOS 27.3, *)
+@available(iOS 27.3, macOS 27.3, *)
 extension EndTripIntent: ToolIntent {}

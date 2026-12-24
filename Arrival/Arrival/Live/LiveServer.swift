@@ -119,7 +119,7 @@ struct LiveServer: AppSignatureServer {
     }
     /// Sends something about the train someone is on. See `RideSharing`.
     func sendRide(_ path: String, _ body: some Encodable, session: URLSession, timeout: TimeInterval) async throws {
-        _ = try await self.send(path, method: "POST", needsTicket: true, body: body, session: session, timeout: timeout)
+        _ = try await self.send(path, query: [.init(name: "channel", value: Usage.channel.rawValue)], method: "POST", needsTicket: true, body: body, session: session, timeout: timeout)
     }
     
     /// - Parameter needsTicket: whether it is only for real copies of the app.

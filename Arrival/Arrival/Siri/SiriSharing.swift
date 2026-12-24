@@ -20,7 +20,7 @@ enum SiriSharing {
     
     /// Call when someone chooses to look at a station's trains.
     static func looked(at station: Stop) {
-        guard #available(iOS 27.0, *), Self.isWorthSharing(station.stopId) else {
+        guard #available(iOS 27.0, macOS 27.0, *), Self.isWorthSharing(station.stopId) else {
             return
         }
         let intent = NextTrainsIntent()
@@ -29,7 +29,7 @@ enum SiriSharing {
     }
     /// Call when someone chooses a trip.
     static func planned(from: Stop, to: Stop) {
-        guard #available(iOS 27.0, *), Self.isWorthSharing(from.stopId + to.stopId) else {
+        guard #available(iOS 27.0, macOS 27.0, *), Self.isWorthSharing(from.stopId + to.stopId) else {
             return
         }
         let intent = PlanTripIntent()
@@ -48,7 +48,7 @@ enum SiriSharing {
     /// Forgets everything that was shared.
     static func forget() async {
         Self.lastShared = [:]
-        guard #available(iOS 27.0, *) else {
+        guard #available(iOS 27.0, macOS 27.0, *) else {
             return
         }
         do {
@@ -61,7 +61,7 @@ enum SiriSharing {
     
     /// Puts the stations in Spotlight and Siri's phrases. Call when they have loaded or changed.
     static func shareStations(_ stations: [Stop]) async {
-        guard #available(iOS 27.0, *), !stations.isEmpty else {
+        guard #available(iOS 27.0, macOS 27.0, *), !stations.isEmpty else {
             return
         }
         ArrivalShortcuts.updateAppShortcutParameters()

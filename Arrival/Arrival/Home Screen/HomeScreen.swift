@@ -114,34 +114,6 @@ struct HomeScreen: View {
     }
 }
 
-/// Between the last trains of the night and the first ones of the morning.
-struct NightDivider: View {
-    /// How long there are no trains.
-    let length: TimeInterval
-    private var text: String {
-        let minutes = Int((self.length / 60).rounded())
-        return [(minutes / 60, "hr"), (minutes % 60, "min")].filter({ $0.0 > 0 }).map({ "\($0.0) \($0.1)" }).joined(separator: " ")
-    }
-    private var line: some View {
-        DashedLine().stroke(style: StrokeStyle(lineWidth: 1.5, lineCap: .round, dash: [5, 6])).frame(height: 1.5)
-    }
-    var body: some View {
-        HStack(spacing: 10) {
-            self.line
-            Label(self.text, systemImage: "moon.stars.fill").font(.footnote.weight(.semibold)).lineLimit(1).fixedSize()
-            self.line
-        }.foregroundColor(.secondary).accessibilityElement(children: .ignore).accessibilityLabel("No trains for \(self.text)")
-    }
-}
-private struct DashedLine: SwiftUI.Shape {
-    func path(in rect: CGRect) -> Path {
-        Path {path in
-            path.move(to: CGPoint(x: rect.minX, y: rect.midY))
-            path.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
-        }
-    }
-}
-
 /// Marks the cards inside as places for `SnapsToCards` to stop.
 private struct SnapTargets: ViewModifier {
     func body(content: Content) -> some View {
