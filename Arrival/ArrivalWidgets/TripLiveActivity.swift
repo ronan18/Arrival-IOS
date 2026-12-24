@@ -76,9 +76,10 @@ struct TripMoment {
     }
     /// What can be read on the line's color.
     var textColor: Color {
-        guard self.isLit else {
-            return .white
-        }
+        return self.isLit ? self.onLineColor : .white
+    }
+    /// Black or white, whichever is easier to see on the line's color.
+    var onLineColor: Color {
         guard let value = self.leg?.color.flatMap({ UInt32($0, radix: 16) }) else {
             return .black
         }
@@ -144,9 +145,6 @@ struct TripMoment {
             if let place = self.status.connection?.place ?? self.status.platform.map({ "platform \($0)" }) {
                 parts.append(place)
             }
-            if (self.status.late >= 60) {
-                parts.append("\(self.status.late / 60) min late")
-            }
             return parts.joined(separator: ", ")
         case .riding:
             guard self.status.stopsLeft <= 1 else {
@@ -158,6 +156,18 @@ struct TripMoment {
         case .arrived:
             return "Your trip is over"
         }
+    }
+    /// How many minutes late what the countdown is to is. Old news and trains that won't come aren't just late.
+    var late: Int? {
+        return self.isStale || self.status.problem != nil || self.status.phase == .arrived ? nil : LateMinutes.of(self.status.late)
+    }
+    /// How many minutes late the trip is over.
+    var finishesLate: Int? {
+        return self.isStale || self.status.problem != nil ? nil : LateMinutes.of(self.status.finishesLate)
+    }
+    /// For a time, red if it's late. That can't be read on every line's color, which only the Lock Screen is filled with.
+    func timeColor(late: Int?, isOnLine: Bool) -> Color {
+        return self.isLit && isOnLine ? self.textColor : late == nil ? .white : LateMinutes.color
     }
     /// What the countdown is to.
     var target: Int? {
@@ -171,18 +181,60 @@ struct TripMoment {
 
 private struct TripCountdown: View {
     let moment: TripMoment
+    var isOnLine = false
     var body: some View {
         if let target = self.moment.target {
             VStack(alignment: .trailing, spacing: 0) {
                 Text(self.moment.caption).font(.caption2).opacity(0.8)
-                Countdown(target).font(.title2.bold()).multilineTextAlignment(.trailing).frame(maxWidth: 90, alignment: .trailing)
+                HStack(alignment: .lastTextBaseline, spacing: 3) {
+                    Countdown(target).font(.title2.bold()).fixedSize()
+                    if let late = self.moment.late {
+                        LateMinutes(minutes: late)
+                    }
+                }.foregroundColor(self.moment.timeColor(late: self.moment.late, isOnLine: self.isOnLine))
             }
+        }
+    }
+}
+
+/// How far the train is, with a dot for every stop on the way. The ones still to come are fainter. The bar fills with time, so the dots are as far apart as the
+/// ride between their stops is long.
+private struct TripProgress: View {
+    let moment: TripMoment
+    var isOnLine = false
+    private static let dot: CGFloat = 4
+    private static let lastDot: CGFloat = 7
+    private var isFilled: Bool {
+        return self.moment.isLit && self.isOnLine
+    }
+    private func dotColor(isPassed: Bool) -> Color {
+        guard isPassed else {
+            return (self.isFilled ? self.moment.textColor : .white).opacity(0.6)
+        }
+        return self.isFilled ? self.moment.lineColor : self.moment.status.problem != nil ? .black : self.moment.onLineColor
+    }
+    /// Where the stops are, from 0 to 1.
+    private var places: [Double] {
+        let status = self.moment.status
+        return (status.between ?? []).map({ Double($0 - status.departs) / Double(status.arrives - status.departs) })
+    }
+    var body: some View {
+        let status = self.moment.status
+        ProgressView(timerInterval: Date(timeIntervalSince1970: TimeInterval(status.departs))...Date(timeIntervalSince1970: TimeInterval(status.arrives)), countsDown: false, label: { EmptyView() }, currentValueLabel: { EmptyView() }).tint(self.isFilled ? self.moment.textColor : self.moment.tint).overlay {
+            GeometryReader {bar in
+                ForEach(Array(self.places.enumerated()), id: \.offset) {index, place in
+                    Circle().fill(self.dotColor(isPassed: index < status.passed)).frame(width: Self.dot, height: Self.dot).position(x: bar.size.width * place, y: bar.size.height / 2)
+                }
+                // Where to get off. A little bigger, or it would only look like the end of the bar
+                Circle().fill(self.isFilled ? self.moment.textColor : .white).frame(width: Self.lastDot, height: Self.lastDot).position(x: bar.size.width - Self.lastDot / 2, y: bar.size.height / 2)
+            }.accessibilityHidden(true)
         }
     }
 }
 
 private struct TripFooter: View {
     let moment: TripMoment
+    var isOnLine = false
     private var status: LiveTripStatus {
         return self.moment.status
     }
@@ -205,7 +257,7 @@ private struct TripFooter: View {
                 }
             }
             if (self.moment.isRiding && self.status.departs < self.status.arrives) {
-                ProgressView(timerInterval: Date(timeIntervalSince1970: TimeInterval(self.status.departs))...Date(timeIntervalSince1970: TimeInterval(self.status.arrives)), countsDown: false, label: { EmptyView() }, currentValueLabel: { EmptyView() }).tint(self.moment.isLit ? self.moment.textColor : self.moment.tint)
+                TripProgress(moment: self.moment, isOnLine: self.isOnLine)
             }
         }
     }
@@ -214,6 +266,7 @@ private struct TripFooter: View {
 /// Where the trip goes, and when it gets there.
 private struct TripDestination: View {
     let moment: TripMoment
+    var isOnLine = false
     private var status: LiveTripStatus {
         return self.moment.status
     }
@@ -225,8 +278,16 @@ private struct TripDestination: View {
                 if (self.status.isLive && !self.moment.isStale) {
                     Image(systemName: "wifi").accessibilityLabel("live")
                 }
-                Text("arrives \(Date(timeIntervalSince1970: TimeInterval(self.status.finishes)), format: Countdown.clock)").monospacedDigit()
-            }.font(.caption).opacity(0.8)
+                HStack(alignment: .lastTextBaseline, spacing: 3) {
+                    Text("arrives")
+                    HStack(alignment: .lastTextBaseline, spacing: 3) {
+                        Text(Countdown.clock(Date(timeIntervalSince1970: TimeInterval(self.status.finishes)))).monospacedDigit()
+                        if let late = self.moment.finishesLate {
+                            LateMinutes(minutes: late)
+                        }
+                    }.foregroundColor(self.moment.timeColor(late: self.moment.finishesLate, isOnLine: self.isOnLine))
+                }.fixedSize()
+            }.font(.caption).opacity(self.moment.finishesLate == nil ? 0.8 : 1)
         }
     }
 }
@@ -235,14 +296,14 @@ private struct TripLockScreen: View {
     let moment: TripMoment
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            TripDestination(moment: self.moment)
+            TripDestination(moment: self.moment, isOnLine: true)
             HStack(alignment: .center) {
                 Image(systemName: self.moment.symbol).foregroundColor(self.moment.isLit ? self.moment.textColor : self.moment.tint).accessibilityHidden(true)
                 Text(self.moment.title).font(.headline).lineLimit(2).minimumScaleFactor(0.8).fixedSize(horizontal: false, vertical: true)
                 Spacer()
-                TripCountdown(moment: self.moment)
+                TripCountdown(moment: self.moment, isOnLine: true)
             }
-            TripFooter(moment: self.moment)
+            TripFooter(moment: self.moment, isOnLine: true)
         }
     }
 }

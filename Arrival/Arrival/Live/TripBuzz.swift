@@ -6,6 +6,7 @@
 import ArrivalLive
 import AudioToolbox
 import Foundation
+import UIKit
 @preconcurrency import UserNotifications
 
 /// Gets someone's attention during a trip, for when a Live Activity can't.
@@ -41,12 +42,25 @@ enum TripBuzz {
     private(set) static var isAllowed = false
     static func checkPermission() async {
         self.isAllowed = await self.center.notificationSettings().authorizationStatus == .authorized
+        if (self.isAllowed) {
+            // iOS gives the same token most times, and tells the app's delegate
+            UIApplication.shared.registerForRemoteNotifications()
+        }
+        LiveUpdates.shared.setDelayAlerts(TripDelays.alerts)
     }
     static func vibrate() {
         AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
     }
+    /// Whether the server's notification got here.
+    static func hasNotification(like notice: LiveNotice, since date: Date) async -> Bool {
+        return await self.center.deliveredNotifications().contains(where: { $0.request.identifier == self.id(notice) && $0.date >= date })
+    }
+    /// The server gives its notifications the same names.
+    private static func id(_ notice: LiveNotice) -> String {
+        return notice.isDelay ? "trip-delay" : "trip"
+    }
     static func notify(_ notice: LiveNotice) {
-        self.add(UNNotificationRequest(identifier: "trip", content: self.content(notice), trigger: nil))
+        self.add(UNNotificationRequest(identifier: self.id(notice), content: self.content(notice), trigger: nil))
     }
     /// Sets a notification for every train's stop to get off at, going by what is known now. Replaces the ones before.
     /// - Parameter isFollowing: whether the app is there to say it. These then stay ahead of it, and only come if it stops.
@@ -86,5 +100,29 @@ enum TripBuzz {
         content.body = notice.body
         content.sound = .default
         return content
+    }
+}
+
+/// When to say that a train on the trip is late. The server watches for it while the app isn't open.
+@MainActor
+enum TripDelays {
+    /// How many minutes late, or 0 for never.
+    static let key = "delayAlertMinutes"
+    static var minutes: Int {
+        return UserDefaults.standard.object(forKey: self.key) as? Int ?? LiveDelayAlerts.standard
+    }
+    /// Where Apple delivers notifications to this phone. Kept, because it takes a moment to get after the app opens.
+    private static let tokenKey = "notificationToken"
+    static func setToken(_ token: Data) {
+        UserDefaults.standard.set(token.map({ String(format: "%02x", $0) }).joined(), forKey: self.tokenKey)
+        LiveUpdates.shared.setDelayAlerts(self.alerts)
+    }
+    /// What the server should do. Without notifications the Live Activity says it instead.
+    static var alerts: LiveDelayAlerts {
+        return LiveDelayAlerts(minutes: self.minutes, token: TripBuzz.isAllowed ? UserDefaults.standard.string(forKey: self.tokenKey) : nil)
+    }
+    /// Call when the setting changes.
+    static func settingChanged() {
+        LiveUpdates.shared.setDelayAlerts(self.alerts)
     }
 }

@@ -186,6 +186,9 @@ public class AppState: ObservableObject {
         self.network.start(queue: .main)
         // None of these need the schedule to get started
         Task {
+            await LiveServer.updateCorrection()
+        }
+        Task {
             await ArrivalDataManager.shared.useSavedRealtime()
         }
         Task {
@@ -369,8 +372,10 @@ public class AppState: ObservableObject {
             return
         }
         async let alerts: () = self.refreshAlerts()
+        async let correction: () = LiveServer.updateCorrection()
         await self.cycle()
         await alerts
+        await correction
         await self.updateSchedule()
     }
     @MainActor
@@ -601,13 +606,24 @@ public class AppState: ObservableObject {
         switch arrival.type {
         case .train(let train):
             // Overnight, the next trains are tomorrow's
-            let day = train.stopTime.serviceDay ?? .now
-            return Date(bartTime: train.stopTime.departureTime, on: day) + (self.realtime(train.stopTime.id, on: day)?.departure ?? train.stopTime.departureDelay ?? 0)
+            return Date(bartTime: train.stopTime.departureTime, on: train.stopTime.serviceDay ?? .now) + self.departureDelay(of: arrival)
         case .tripPlan(let plan):
             guard let first = plan.connections.first else {
                 return .now
             }
-            return first.startTime + (self.realtime(first.startStopTimeId, on: first.serviceDay)?.departure ?? first.startDelay)
+            return first.startTime + self.departureDelay(of: arrival)
+        }
+    }
+    /// How late a train or trip leaves.
+    func departureDelay(of arrival: Arrival) -> TimeInterval {
+        switch arrival.type {
+        case .train(let train):
+            return self.realtime(train.stopTime.id, on: train.stopTime.serviceDay ?? .now)?.departure ?? train.stopTime.departureDelay ?? 0
+        case .tripPlan(let plan):
+            guard let first = plan.connections.first else {
+                return 0
+            }
+            return self.realtime(first.startStopTimeId, on: first.serviceDay)?.departure ?? first.startDelay
         }
     }
     /// Puts arrivals in order and drops the ones that have left.

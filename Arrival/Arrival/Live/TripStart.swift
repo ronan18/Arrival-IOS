@@ -30,7 +30,7 @@ struct TripStartCard: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Departs").font(.caption)
                     if let first = self.trip.connections.first {
-                        TimeDisplayText(first.expectedStartTime, mode: .etd)
+                        TimeDisplayText(first.expectedStartTime, mode: .etd).late(first.startDelay)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .combine)
                 VStack(spacing: 1) {
@@ -43,7 +43,7 @@ struct TripStartCard: View {
                 VStack(alignment: .trailing, spacing: 1) {
                     Text("Arrives").font(.caption)
                     if let last = self.trip.connections.last {
-                        TimeDisplayText(last.expectedEndTime, mode: .etd)
+                        TimeDisplayText(last.expectedEndTime, mode: .etd).late(last.endDelay)
                     }
                 }.frame(maxWidth: .infinity, alignment: .trailing).accessibilityElement(children: .combine)
             }

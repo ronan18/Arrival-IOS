@@ -114,7 +114,7 @@ struct PlanRideStep: View {
                     }
                     Spacer()
                     VStack(alignment: .trailing) {
-                        TimeDisplayText(self.departs, mode: .etd)
+                        TimeDisplayText(self.departs, mode: .etd).late(self.start == nil ? nil : self.departs.timeIntervalSince(self.date(self.start?.departureTime)))
                         // Not until the train is known
                         if (self.start != nil) {
                             LiveLabel(isPredicted: self.appState.realtime(self.start?.id, on: self.ride.serviceDay) != nil)
@@ -157,7 +157,7 @@ struct PlanRideStep: View {
                         Text(ArrivalDataManager.shared.stations.byStopID(end?.stopId ?? "")?.shortName ?? trip?.id ?? "").font(.headline)
                     }
                     Spacer()
-                    TimeDisplayText(self.arrives, mode: .etd)
+                    TimeDisplayText(self.arrives, mode: .etd).late(self.end == nil ? nil : self.arrives.timeIntervalSince(self.date(self.end?.arrivalTime)))
                 }
             }.padding(.leading, 20).padding([.vertical,.trailing]).foregroundColor(Color("TextColor"))
         }.card(line: self.redacted ? Color.gray : Color(bartColor: self.route?.routeColor)).task {

@@ -24,6 +24,8 @@ final class ActiveTrip: ObservableObject {
         var due: Int?
         /// When the trip was started. Missing in what older versions saved.
         var began: Int?
+        /// The delays that have been said. Missing in what older versions saved.
+        var delays: LiveDelayWatch?
         /// So that it's there right away when the app opens again.
         var backup: Backup?
     }
@@ -81,6 +83,8 @@ final class ActiveTrip: ObservableObject {
     private var hasChosen = false
     /// The trains whose next stop is the one to get off at, and that has been said.
     private var announced: Set<String> = []
+    /// The delays that have been said.
+    private var delays = LiveDelayWatch()
     private var follower = TripFollower()
     /// The train that `follower` is about.
     private var followed: LiveTripPlan.Leg? = nil
@@ -114,6 +118,7 @@ final class ActiveTrip: ObservableObject {
         self.plan = saved.plan
         self.due = saved.due ?? saved.plan.to.arrives
         self.began = saved.began
+        self.delays = saved.delays ?? LiveDelayWatch()
         self.marks = Set(saved.marks ?? [])
         self.trains = saved.trains
         self.status = status
@@ -186,6 +191,7 @@ final class ActiveTrip: ObservableObject {
         self.backup = nil
         self.hasChosen = false
         self.announced = []
+        self.delays = LiveDelayWatch()
         self.followed = nil
         self.runs = nil
         self.waitingNotice = nil
@@ -221,9 +227,10 @@ final class ActiveTrip: ObservableObject {
         TripBuzz.cancel()
         self.timer?.invalidate()
         self.timer = nil
-        guard self.plan != nil, self.status?.phase != .arrived else {
+        guard let plan = self.plan, let status = self.status, status.phase != .arrived else {
             return
         }
+        LiveUpdates.shared.restoreTrip(plan, status: status)
         self.locator.start()
         Task {
             await RideSharing.shared.sendWaiting()
@@ -372,8 +379,22 @@ final class ActiveTrip: ObservableObject {
             if (!notice.isNextStop || self.announced.insert(train).inserted) {
                 self.tell(notice)
             }
+        } else if (self.waitingNotice == nil) {
+            self.lookForDelays(plan)
         }
         if let waiting = self.waitingNotice {
+            if (TripBuzz.isAllowed && (waiting.notice.isDelay || !LiveUpdates.shared.hasTrip)) {
+                // How late a train is can be on screen without anyone having said it, so this goes by the notification
+                if (waiting.due <= .now) {
+                    self.waitingNotice = nil
+                    Task {
+                        if (await !TripBuzz.hasNotification(like: waiting.notice, since: waiting.due - 60)) {
+                            self.alert(waiting.notice, status: status)
+                        }
+                    }
+                }
+                return
+            }
             // The server may have said it already, or be about to
             if (LiveUpdates.shared.shows(status)) {
                 self.waitingNotice = nil
@@ -385,6 +406,19 @@ final class ActiveTrip: ObservableObject {
         }
         Task {
             await LiveUpdates.shared.update(status)
+        }
+    }
+    /// Tells someone when a train they are on or still have to take is late, if they want to know.
+    private func lookForDelays(_ plan: LiveTripPlan) {
+        let delays = plan.delays(trains: self.trains, at: Self.now)
+        var isChanged = self.delays.meet(delays)
+        if let news = self.delays.news(in: delays, every: TripDelays.minutes) {
+            self.delays.said(news)
+            self.tell(news.notice)
+            isChanged = true
+        }
+        if (isChanged) {
+            self.save()
         }
     }
     /// Whether this keeps running to say when to get off, even without a signal.
@@ -423,7 +457,8 @@ final class ActiveTrip: ObservableObject {
         self.waitingNotice = (notice, LiveUpdates.shared.isTripServed ? .now + 12 : .now)
     }
     private func alert(_ notice: LiveNotice, status: LiveTripStatus) {
-        guard LiveUpdates.shared.hasTrip else {
+        // The server uses a notification for delays too. This one takes its place if both get through
+        guard LiveUpdates.shared.hasTrip, !(notice.isDelay && TripBuzz.isAllowed) else {
             TripBuzz.notify(notice)
             return
         }
@@ -776,7 +811,7 @@ final class ActiveTrip: ObservableObject {
         return status.phase == .riding ? leg.to.station : leg.from.station
     }
     private func save() {
-        guard let plan = self.plan, let data = try? JSONEncoder().encode(Saved(plan: plan, trains: self.trains, marks: self.marks.sorted(), due: self.due, began: self.began, backup: self.backup)) else {
+        guard let plan = self.plan, let data = try? JSONEncoder().encode(Saved(plan: plan, trains: self.trains, marks: self.marks.sorted(), due: self.due, began: self.began, delays: self.delays, backup: self.backup)) else {
             return
         }
         UserDefaults.standard.set(data, forKey: Self.key)

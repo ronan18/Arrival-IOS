@@ -3,6 +3,7 @@
 //  Arrival
 //
 
+import ArrivalCore
 import ArrivalLive
 import Foundation
 
@@ -45,8 +46,22 @@ struct LiveServer {
         _ = try await self.send("live/\(id)", method: "DELETE", body: String?.none)
     }
     
-    private func send(_ path: String, method: String, body: (some Encodable)?) async throws -> Data {
-        var request = URLRequest(url: self.url.appendingPathComponent(path), timeoutInterval: 15)
+    private static var triedCorrection = Date.distantPast
+    /// Gets what to add to BART's times. That's nothing when the admin app turned it off for this kind of build.
+    @MainActor
+    static func updateCorrection() async {
+        guard let server = self.shared, self.triedCorrection.timeIntervalSinceNow < -2 * 60, ArrivalDataManager.shared.isCorrectionOld else {
+            return
+        }
+        self.triedCorrection = .now
+        if let data = try? await server.send("live/corrections", query: [.init(name: "channel", value: Usage.channel.rawValue)], method: "GET", body: String?.none) {
+            ArrivalDataManager.shared.setCorrection(data)
+        }
+    }
+    
+    private func send(_ path: String, query: [URLQueryItem] = [], method: String, body: (some Encodable)?) async throws -> Data {
+        let url = self.url.appendingPathComponent(path)
+        var request = URLRequest(url: query.isEmpty ? url : url.appending(queryItems: query), timeoutInterval: 15)
         request.httpMethod = method
         if let body = body {
             request.httpBody = try JSONEncoder().encode(body)

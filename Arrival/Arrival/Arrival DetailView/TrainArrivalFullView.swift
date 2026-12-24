@@ -19,6 +19,15 @@ struct TrainArrivalFullView: View {
     private var serviceDay: Date {
         return self.selected?.serviceDay ?? .now
     }
+    /// How late the train gets to a stop. BART never says for the last one, so a delay carries on from the stop before.
+    private func delay(at time: StopTime) -> TimeInterval? {
+        let before = self.tripStopTimes.filter({ $0.stopSequence <= time.stopSequence }).sorted(by: { $0.stopSequence > $1.stopSequence })
+        return before.lazy.compactMap({ self.appState.realtime($0.id, on: self.serviceDay)?.arrival }).first ?? self.appState.realtime(self.selected?.id, on: self.serviceDay)?.departure
+    }
+    /// A late train is late everywhere, so only the first and last stops say so.
+    private func isEnd(_ time: StopTime) -> Bool {
+        return time.id == self.tripStopTimes.first?.id || time.id == self.tripStopTimes.last?.id
+    }
     var body: some View {
         NavigationView {
             ScrollView {
@@ -44,7 +53,7 @@ struct TrainArrivalFullView: View {
                                     Spacer()
                                     HStack {
                                        
-                                        TimeDisplayText(Date(bartTime: time.arrivalTime, on: self.serviceDay) + (self.appState.realtime(time.id, on: self.serviceDay)?.arrival ?? 0), mode: self.timeDisplayMode)
+                                        TimeDisplayText(Date(bartTime: time.arrivalTime, on: self.serviceDay) + (self.delay(at: time) ?? 0), mode: self.timeDisplayMode).late(self.isEnd(time) ? self.delay(at: time) : nil)
                                     }.onTapGesture(perform: {
                                         withAnimation {
                                             self.timeDisplayMode = self.timeDisplayMode == .etd ? .timeTill : .etd
@@ -129,7 +138,9 @@ struct TrainViewHeader: View {
                                 }) {
                                     HStack {
                                         
-                                        TimeDisplayText(self.appState.departure(of: arrival), mode: .timeTill)
+                                        // No room for how many minutes late, which the stops below say
+                                        let late = Lateness.minutes(self.appState.departureDelay(of: arrival))
+                                        TimeDisplayText(self.appState.departure(of: arrival), mode: .timeTill).foregroundColor(dispTrain.stopTime.id == self.selected?.id ? .black : late == nil ? Color("TextColor") : Lateness.color).accessibilityHint(late.map({ "\($0) min late" }) ?? "")
                                         if (self.appState.realtime(dispTrain.stopTime.id, on: dispTrain.stopTime.serviceDay ?? .now) != nil) {
                                             LiveBadge()
                                         }

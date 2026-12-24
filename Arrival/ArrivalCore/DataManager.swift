@@ -7,6 +7,7 @@
 
 import Foundation
 import ArrivalGTFS
+import ArrivalLive
 
 
 public class ArrivalDataManager {
@@ -49,6 +50,32 @@ public class ArrivalDataManager {
     private var realtime: RealtimeUpdates? {
         get { self.scheduleLock.withLock { self.currentRealtime } }
         set { self.scheduleLock.withLock { self.currentRealtime = newValue } }
+    }
+    
+    /// What is added to BART's times, because trains usually leave later than it says. Arrival's server keeps it up to date.
+    private var currentCorrection = PredictionCorrection.standard
+    var correction: PredictionCorrection {
+        return self.scheduleLock.withLock { self.currentCorrection }
+    }
+    private let correctionFile: URL
+    /// Whether it's time to ask the server for a newer one. It only learns once a day, but can also be turned off.
+    public var isCorrectionOld: Bool {
+        let changed = (try? FileManager.default.attributesOfItem(atPath: self.correctionFile.path))?[.modificationDate] as? Date
+        return changed.map({ abs($0.timeIntervalSinceNow) > 15 * 60 }) ?? true
+    }
+    /// Uses what the server says from the next predictions on, and keeps it for when there is no connection.
+    /// - Returns: whether it could be used.
+    @discardableResult
+    public func setCorrection(_ data: Data) -> Bool {
+        guard let correction = try? JSONDecoder().decode(PredictionCorrection.self, from: data), correction.isValid else {
+            return false
+        }
+        self.scheduleLock.withLock {
+            self.currentCorrection = correction
+        }
+        try? FileManager.default.createDirectory(at: self.correctionFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: self.correctionFile, options: .atomic)
+        return true
     }
     
     /// Predictions soon stop being live, but a late train is usually still late a while after. Older than that, they
@@ -157,9 +184,13 @@ public class ArrivalDataManager {
     }
     
     /// The app uses `shared`. Tests make their own, so they don't get in its way.
-    init(directory: URL = ArrivalDataManager.scheduleDirectory, realtime: RTManager = RTManager(directory: ArrivalDataManager.sharedDirectory.appendingPathComponent("Live", isDirectory: true)), feed: GTFSFeedStore? = nil) {
+    init(directory: URL = ArrivalDataManager.scheduleDirectory, realtime: RTManager = RTManager(directory: ArrivalDataManager.sharedDirectory.appendingPathComponent("Live", isDirectory: true)), feed: GTFSFeedStore? = nil, correctionFile: URL = ArrivalDataManager.sharedDirectory.appendingPathComponent("Live/correction.json")) {
         self.feed = feed ?? GTFSFeedStore(directory: directory)
         self.rt = realtime
+        self.correctionFile = correctionFile
+        if let data = try? Data(contentsOf: correctionFile), let saved = try? JSONDecoder().decode(PredictionCorrection.self, from: data), saved.isValid {
+            self.currentCorrection = saved
+        }
         self.rt.setHandler(handle: {[weak self] feed in
             await self?.handleRTUpdate(feed)
         })
@@ -342,6 +373,27 @@ public class ArrivalDataManager {
         return schedule.trip(leaving: stop.stopID, around: scheduled)
     }
     
+    /// How much later than the published time BART expects a train.
+    /// - Parameters:
+    ///   - time: when BART expects it (a Unix time), or 0 if it doesn't say.
+    ///   - published: the time in the schedule, such as "24:30:00".
+    ///   - reported: the delay by BART's own timetable.
+    ///   - isScheduled: whether it's certain that this is the train in the schedule.
+    static func delay(_ time: Int64, from published: String, on day: Date, reported: Int32, isScheduled: Bool) -> Int32 {
+        guard time > 0 else {
+            return reported
+        }
+        let delay = Int32(clamping: time - Int64(Date(bartTime: published, on: day).timeIntervalSince1970))
+        // The timetables are never this different, so it's from another day of service
+        return isScheduled && abs(Int64(delay) - Int64(reported)) > 10 * 60 ? reported : delay
+    }
+    
+    /// How much to add to a delay, in seconds.
+    private static func correct(_ published: String, late delay: Int32, on day: Date, with correction: PredictionCorrection, line: String?) -> Int32 {
+        let ahead = Date(bartTime: published, on: day).timeIntervalSince(day) + TimeInterval(delay)
+        return Int32(correction.seconds(ahead: Int(ahead), line: line))
+    }
+    
      func handleRTUpdate(_ feedMessage: TransitRealtime_FeedMessage) async {
          //print(feedMessage)
          let (isNewest, schedule, onlyStation) = self.scheduleLock.withLock {() -> (Bool, ArrivalGTFSCore?, String?) in
@@ -364,6 +416,7 @@ public class ArrivalDataManager {
          var rtStopTimes: [String: StopTimeUpdate] = [:]
          var platforms: [String: String] = [:]
          var updates = RealtimeUpdates(day: predicted)
+         let correction = self.correction
          let tripUpdates = feedMessage.entity.filter({ $0.hasTripUpdate }).map({ $0.tripUpdate })
          let isScheduled = {(update: TransitRealtime_TripUpdate) in schedule.db.trips.byTripID(update.trip.tripID) != nil }
          // Scheduled trips first, since what BART says about those is certain
@@ -377,6 +430,7 @@ public class ArrivalDataManager {
            guard let trip = known ?? Self.scheduledTrip(for: update, in: schedule) else {
                continue
            }
+           let line = schedule.db.routes.byRouteID(trip.routeId)?.routeShortName
            let trainType = TrainType(rawValue: update.vehicle.label) ?? .unknown
            
            // BART identifies updates by trip and platform, without a stop sequence
@@ -390,11 +444,14 @@ public class ArrivalDataManager {
                    return
                }
                let id = stopTime.id
+               // At SFO some trains turn around, which the schedule has as two stops. BART gives one: when it gets to the first
+               // and when it leaves the second
+               let last = tripStopTimes.first(where: { $0.stopId == station && $0.stopSequence == stopTime.stopSequence + 1 })
                if (known == nil && updates.delays[id] != nil) {
                    return
                }
                if (stopTimeUpdate.scheduleRelationship == .skipped) {
-                   updates.skippedStops.insert(id)
+                   updates.skippedStops.formUnion([id, last?.id].compactMap({ $0 }))
                    return
                }
                guard stopTimeUpdate.hasArrival || stopTimeUpdate.hasDeparture else {
@@ -403,19 +460,29 @@ public class ArrivalDataManager {
                // The feed can leave one out at the ends of a line
                var arrival = stopTimeUpdate.hasArrival ? stopTimeUpdate.arrival.delay : stopTimeUpdate.departure.delay
                var departure = stopTimeUpdate.hasDeparture ? stopTimeUpdate.departure.delay : stopTimeUpdate.arrival.delay
-               if (known == nil) {
-                   // These delays are from a timetable of its own, so compare the times with ours
-                   if (stopTimeUpdate.arrival.time > 0) {
-                       arrival = Int32(clamping: stopTimeUpdate.arrival.time - Int64(Date(bartTime: stopTime.arrivalTime, on: predicted).timeIntervalSince1970))
-                   }
-                   if (stopTimeUpdate.departure.time > 0) {
-                       departure = Int32(clamping: stopTimeUpdate.departure.time - Int64(Date(bartTime: stopTime.departureTime, on: predicted).timeIntervalSince1970))
-                   }
+               // BART counts delays from a timetable of its own, about a minute later than the published one. So go by its times
+               arrival = Self.delay(stopTimeUpdate.hasArrival ? stopTimeUpdate.arrival.time : stopTimeUpdate.departure.time, from: stopTime.arrivalTime, on: predicted, reported: arrival, isScheduled: known != nil)
+               departure = Self.delay(stopTimeUpdate.hasDeparture ? stopTimeUpdate.departure.time : stopTimeUpdate.arrival.time, from: (last ?? stopTime).departureTime, on: predicted, reported: departure, isScheduled: known != nil)
+               // Where a train starts, BART's arrival is when it gets there to wait
+               if (known != nil && stopTime.stopSequence == 0) {
+                   arrival = departure
                }
-               platforms[id] = stopTimeUpdate.stopID
-               updates.delays[id] = .init(arrival: TimeInterval(arrival), departure: TimeInterval(departure))
-              
-               rtStopTimes[id] = StopTimeUpdate(stopId: id, arrival: TimeInterval(arrival), departure: TimeInterval(departure), arrivalUncertaintity: TimeInterval(stopTimeUpdate.arrival.uncertainty), departureUncertaintity: TimeInterval(stopTimeUpdate.departure.uncertainty), trainType: trainType)
+               // Not where a train starts, or for the Antioch trains: see `PredictionCorrection`. The server does the same
+               if (known != nil && stopTime.stopSequence > 0) {
+                   arrival += Self.correct(stopTime.arrivalTime, late: arrival, on: predicted, with: correction, line: line)
+                   departure += Self.correct((last ?? stopTime).departureTime, late: departure, on: predicted, with: correction, line: line)
+               }
+               func use(_ id: String, arrival: Int32, departure: Int32) {
+                   platforms[id] = stopTimeUpdate.stopID
+                   updates.delays[id] = .init(arrival: TimeInterval(arrival), departure: TimeInterval(departure))
+                   rtStopTimes[id] = StopTimeUpdate(stopId: id, arrival: TimeInterval(arrival), departure: TimeInterval(departure), arrivalUncertaintity: TimeInterval(stopTimeUpdate.arrival.uncertainty), departureUncertaintity: TimeInterval(stopTimeUpdate.departure.uncertainty), trainType: trainType)
+               }
+               if let last = last {
+                   use(id, arrival: arrival, departure: arrival)
+                   use(last.id, arrival: departure, departure: departure)
+               } else {
+                   use(id, arrival: arrival, departure: departure)
+               }
            })
            
         }

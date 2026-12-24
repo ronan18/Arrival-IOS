@@ -285,7 +285,7 @@ private struct TripBar: View {
     private var arrival: some View {
         HStack(alignment: .lastTextBaseline, spacing: 4) {
             Text(self.hasArrived ? "arrived" : "arrives").font(.subheadline)
-            TripTimeText(self.status.finishes, font: .subheadline.bold())
+            TripTimeText(self.status.finishes, font: .subheadline.bold()).late(TimeInterval(self.status.finishes - self.plan.to.arrives))
         }.lineLimit(1).fixedSize().accessibilityElement(children: .combine)
     }
     /// For example "24 min left"
@@ -417,7 +417,9 @@ private struct TripChangeText: View {
     private func text(station: Bool) -> String {
         let place = station ? " at \(self.leg.from.name)" : ""
         let time: String
-        if (self.leg.isConnector || self.connection.departs < self.connection.arrives) {
+        if (self.connection.mayWait == true) {
+            time = "change quickly\(place), the train may wait"
+        } else if (self.leg.isConnector || self.connection.departs < self.connection.arrives) {
             time = "change trains\(place)"
         } else if (self.connection.isTight) {
             time = self.connection.minutes < 1 ? "less than a minute to change\(place)" : "only \(self.connection.minutes) min to change\(place)"
@@ -497,7 +499,7 @@ private struct TripDoneStep: View {
                     HStack {
                         Text(self.leg.stops[index].name).strikethrough(self.visits[index].isSkipped).lineLimit(1)
                         Spacer()
-                        TripStopTime(visit: self.visits[index], time: index == 0 ? self.visits[index].departs : self.visits[index].arrives, font: .subheadline)
+                        TripStopTime(visit: self.visits[index], time: index == 0 ? self.visits[index].departs : self.visits[index].arrives, planned: index == 0 ? self.leg.stops[index].departs : self.leg.stops[index].arrives, font: .subheadline, lateColor: .secondary, isEnd: index == 0 || index == self.leg.stops.count - 1)
                     }.padding(.top, 8).accessibilityElement(children: .combine)
                 }
             }.font(.subheadline)
@@ -581,7 +583,7 @@ private struct TripLaterStep: View {
                 }
                 Spacer()
                 VStack(alignment: .trailing, spacing: 2) {
-                    TripStopTime(visit: self.visits[0], time: self.visits[0].departs)
+                    TripStopTime(visit: self.visits[0], time: self.visits[0].departs, planned: self.leg.from.departs)
                     LiveLabel(isPredicted: TripWords.isPredicted(self.visits))
                 }
             }.accessibilityElement(children: .combine)
@@ -605,7 +607,7 @@ private struct TripLaterStep: View {
         HStack {
             Text(self.leg.stops[index].name).font(font).strikethrough(self.visits[index].isSkipped).lineLimit(1)
             Spacer()
-            TripStopTime(visit: self.visits[index], time: self.visits[index].arrives, font: font)
+            TripStopTime(visit: self.visits[index], time: self.visits[index].arrives, planned: self.leg.stops[index].arrives, font: font, isEnd: index == self.leg.stops.count - 1)
         }.padding(.top, 8).accessibilityElement(children: .combine)
     }
 }
@@ -743,9 +745,7 @@ private struct TripCurrentStep: View {
         if let place = self.status.connection?.place ?? self.status.platform.map({ "platform \($0)" }) {
             parts.append(place)
         }
-        if (self.status.late >= 60) {
-            parts.append("\(self.status.late / 60) min late")
-        }
+        // How late it is goes with the times below
         return parts.joined(separator: ", ")
     }
     /// The one thing that needs an answer or to be read, if there is any.
@@ -836,7 +836,7 @@ private struct TripCurrentStep: View {
                 Text(self.leg.stops[index].name).font(isEnd || isCurrent ? .headline : .subheadline).strikethrough(visit.isSkipped).lineLimit(1)
             }
             Spacer()
-            TripStopTime(visit: visit, time: index == 0 ? visit.departs : visit.arrives, font: isEnd || isCurrent ? .headline : .subheadline)
+            TripStopTime(visit: visit, time: index == 0 ? visit.departs : visit.arrives, planned: index == 0 ? self.leg.from.departs : self.leg.stops[index].arrives, font: isEnd || isCurrent ? .headline : .subheadline, lateColor: self.isNextStop ? self.textColor : nil, isEnd: isEnd)
         }.opacity(hasLeft ? 0.5 : 1).accessibilityElement(children: .combine).accessibilityValue(hasLeft ? "passed" : isCurrent ? (index == 0 ? "current stop" : "next stop") : "")
     }
     /// The arrow is only for where to get off.
@@ -863,11 +863,15 @@ private struct TripTrainName: View {
 private struct TripStopTime: View {
     let visit: LiveTripPlan.Visit
     let time: Int
+    /// When it was planned.
+    let planned: Int
     var font: Font = .headline
+    /// Something else than red for when it's late, where that can't be read.
+    var lateColor: Color? = nil
+    /// Whether this is where someone gets on or off. A late train is late everywhere, so only those say so.
+    var isEnd = true
     var body: some View {
-        HStack {
-            TripTimeText(self.time, font: self.font)
-        }
+        TripTimeText(self.time, font: self.font).late(self.isEnd ? TimeInterval(self.time - self.planned) : nil, color: self.lateColor)
     }
 }
 
@@ -993,23 +997,31 @@ private struct TripTrainChooser: View {
     private static func short(_ date: Date) -> String {
         return date.bayTime.lowercased().filter({ !$0.isWhitespace })
     }
+    /// Looks like `late`, but as part of a sentence.
+    private static func arrival(_ choice: TripChoice) -> Text {
+        let time = Self.short(choice.arrives)
+        guard let minutes = Lateness.minutes(choice.delay) else {
+            return Text(time)
+        }
+        return Text("\(time) (+\(minutes))").bold().foregroundColor(Lateness.color).accessibilityLabel("\(time), \(minutes) min late")
+    }
     private func row(_ choice: TripChoice) -> some View {
         let run = choice.run
         let now = Int(Date.now.timeIntervalSince1970)
         let visit = run.leg.visits(train: run.train, at: now)[0]
-        let time = Date(timeIntervalSince1970: TimeInterval(visit.departs)).bayTime
+        let time = Self.short(Date(timeIntervalSince1970: TimeInterval(visit.departs)))
         let isPlanned = run.leg.trip == self.leg.trip && run.leg.day == self.leg.day
         return HStack {
             RoundedRectangle(cornerRadius: 2).fill(Color(bartColor: run.leg.color)).frame(width: 5, height: 30).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 0) {
                 Text(run.leg.destination).font(.headline)
-                Text("Arrives at \(Self.short(choice.arrives)), \(choice.changes.isEmpty ? "direct" : "change at \(choice.changes.joined(separator: " and "))")").font(.caption)
+                (Text("Arrives at ") + Self.arrival(choice) + Text(", \(choice.changes.isEmpty ? "direct" : "change at \(choice.changes.joined(separator: " and "))")")).font(.caption)
             }
             Spacer()
             if (isPlanned) {
                 Image(systemName: "checkmark").accessibilityLabel("Your trip")
             }
-            Text(visit.hasLeft ? "left \(time)" : time).font(.subheadline).monospacedDigit()
+            Text(visit.hasLeft ? "left \(time)" : time).font(.subheadline).monospacedDigit().late(TimeInterval(visit.departs - run.leg.from.departs))
         }.opacity(visit.hasLeft ? 0.6 : 1).accessibilityElement(children: .combine)
     }
 }
@@ -1074,7 +1086,7 @@ struct ActiveTripCard: View {
                         Text("leaves").font(.caption).opacity(0.7)
                         // Counts down even when nothing else changes
                         TimelineView(.periodic(from: .now, by: 5)) {_ in
-                            TimeDisplayText(Date(timeIntervalSince1970: TimeInterval(status.target)), mode: .timeTill, font: .title3.bold())
+                            TimeDisplayText(Date(timeIntervalSince1970: TimeInterval(status.target)), mode: .timeTill, font: .title3.bold()).late(TimeInterval(status.late))
                         }
                     }.fixedSize()
                 }

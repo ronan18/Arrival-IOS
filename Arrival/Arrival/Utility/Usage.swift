@@ -187,7 +187,7 @@ enum Usage {
     static var isTesting: Bool {
         return self.channel != .appstore
     }
-    private static let channel: UsageChannel = {
+    static let channel: UsageChannel = {
         #if DEBUG
         return .development
         #else

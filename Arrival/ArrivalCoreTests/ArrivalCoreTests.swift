@@ -143,6 +143,110 @@ final class ArrivalCoreTests: XCTestCase {
         XCTAssertEqual(states.first?.stopTimes[train.stopTime.id]?.trainType, .twoDoor)
     }
 
+    /// BART's delays are from its own timetable, so the times it gives are what counts.
+    func testGoesByTheTimesBARTGives() throws {
+        let day = Date(timeIntervalSince1970: 1_798_056_000) // noon on December 23, 2026
+        func delay(_ time: String, after seconds: Int64, reported: Int32, on day: Date = day, isScheduled: Bool = true) -> Int32 {
+            ArrivalDataManager.delay(Int64(Date(bartTime: time, on: day).timeIntervalSince1970) + seconds, from: time, on: day, reported: reported, isScheduled: isScheduled)
+        }
+        XCTAssertEqual(delay("12:10:00", after: 59, reported: 0), 59)
+        XCTAssertEqual(delay("12:10:00", after: 359, reported: 300), 359)
+        // After midnight it's still the day of service before
+        let night = Date(timeIntervalSince1970: 1_798_056_000 + 12 * 3600 + 20 * 60)
+        XCTAssertEqual(delay("24:30:00", after: 70, reported: 0, on: night), 70)
+        XCTAssertEqual(Date(bartTime: "24:30:00", on: night).timeIntervalSince(night), 600)
+        // No time, and one from another day
+        XCTAssertEqual(ArrivalDataManager.delay(0, from: "12:10:00", on: day, reported: 120, isScheduled: true), 120)
+        XCTAssertEqual(delay("12:10:00", after: 24 * 3600, reported: 60), 60)
+        // For a train that isn't in the schedule its own delay says nothing
+        XCTAssertEqual(delay("12:10:00", after: 900, reported: 0, isScheduled: false), 900)
+    }
+
+    func testAddsWhatTrainsUsuallyTakeLonger() async throws {
+        let file = directory.appendingPathComponent("Live/correction.json")
+        let manager = ArrivalDataManager(directory: directory, correctionFile: file)
+        XCTAssertEqual(manager.correction, .standard)
+        XCTAssertTrue(manager.isCorrectionOld)
+        XCTAssertFalse(manager.setCorrection(Data("{}".utf8)))
+        XCTAssertFalse(manager.setCorrection(try JSONEncoder().encode(PredictionCorrection(all: [1, 2]))))
+        XCTAssertTrue(manager.isCorrectionOld)
+        let table = PredictionCorrection(all: [0, 30, 30, 30, 30, 30])
+        XCTAssertTrue(manager.setCorrection(try JSONEncoder().encode(table)))
+        XCTAssertFalse(manager.isCorrectionOld)
+        XCTAssertEqual(ArrivalDataManager(directory: directory, correctionFile: file).correction, table)
+        await manager.loadData()
+
+        // A train that comes through a while from now, whatever time this runs
+        let now = Date.now
+        let stops = try XCTUnwrap(Self.schedule.trips.all.lazy.compactMap({ Self.schedule.stopTimes.byTripID($0.tripId) }).first(where: { stops in
+            stops.count > 3 && Set(stops.map(\.stopId)).count == stops.count && stops.allSatisfy({ (240...5400).contains(Date(bartTime: $0.departureTime, on: now).timeIntervalSince(now)) })
+        }) ?? nil, "no trains")
+        var entity = TransitRealtime_FeedEntity()
+        entity.id = "1"
+        entity.tripUpdate.trip.tripID = stops[0].tripId
+        entity.tripUpdate.stopTimeUpdate = stops.enumerated().map { index, stop in
+            var update = TransitRealtime_TripUpdate.StopTimeUpdate()
+            update.stopID = stop.platformId
+            if (index == 2) {
+                update.scheduleRelationship = .skipped
+                return update
+            }
+            update.arrival.time = Int64(Date(bartTime: stop.arrivalTime, on: now).timeIntervalSince1970) + 59
+            update.departure.time = Int64(Date(bartTime: stop.departureTime, on: now).timeIntervalSince1970) + 59
+            return update
+        }
+        var canceled = TransitRealtime_FeedEntity()
+        canceled.id = "2"
+        canceled.tripUpdate.trip.tripID = try XCTUnwrap(Self.schedule.trips.all.first(where: { $0.tripId != stops[0].tripId })).tripId
+        canceled.tripUpdate.trip.scheduleRelationship = .canceled
+        var message = TransitRealtime_FeedMessage()
+        message.header.gtfsRealtimeVersion = "1.0"
+        message.header.timestamp = UInt64(now.timeIntervalSince1970)
+        message.entity = [entity, canceled]
+        await manager.handleRTUpdate(message)
+        let found = try XCTUnwrap(manager.recentRealtime)
+        // Not where it starts
+        XCTAssertEqual(found.delays[stops[0].id], .init(arrival: 59, departure: 59))
+        XCTAssertEqual(found.delays[stops[1].id], .init(arrival: 89, departure: 89))
+        XCTAssertNil(found.delays[stops[2].id])
+        XCTAssertEqual(found.skippedStops, [stops[2].id])
+        XCTAssertEqual(found.cancelledTrips, [canceled.tripUpdate.trip.tripID])
+    }
+
+    /// Some trains turn around at SFO. BART says when they get there and when they leave again, as one stop.
+    func testTrainsThatTurnAround() async throws {
+        let manager = ArrivalDataManager(directory: directory, correctionFile: directory.appendingPathComponent("correction.json"))
+        manager.setCorrection(try JSONEncoder().encode(PredictionCorrection.none))
+        await manager.loadData()
+        let now = Date.now
+        let (stops, first) = try XCTUnwrap(Self.schedule.trips.all.lazy.compactMap({ trip -> ([StopTime], Int)? in
+            guard let stops = Self.schedule.stopTimes.byTripID(trip.tripId), let first = stops.indices.dropLast().first(where: { stops[$0].stopId == "SFIA" && stops[$0 + 1].stopId == "SFIA" }), first > 0 else { return nil }
+            return (stops, first)
+        }).first)
+        func time(_ text: String) -> Int64 { Int64(Date(bartTime: text, on: now).timeIntervalSince1970) }
+        var start = TransitRealtime_TripUpdate.StopTimeUpdate(), turn = TransitRealtime_TripUpdate.StopTimeUpdate()
+        start.stopID = stops[0].platformId
+        start.arrival.time = time(stops[0].departureTime) - 180
+        start.departure.time = time(stops[0].departureTime) + 40
+        turn.stopID = stops[first].platformId
+        turn.arrival.time = time(stops[first].arrivalTime) + 50
+        turn.departure.time = time(stops[first + 1].departureTime) + 70
+        var entity = TransitRealtime_FeedEntity()
+        entity.id = "1"
+        entity.tripUpdate.trip.tripID = stops[0].tripId
+        entity.tripUpdate.stopTimeUpdate = [start, turn]
+        var message = TransitRealtime_FeedMessage()
+        message.header.gtfsRealtimeVersion = "1.0"
+        message.header.timestamp = UInt64(now.timeIntervalSince1970)
+        message.entity = [entity]
+        await manager.handleRTUpdate(message)
+        let delays = try XCTUnwrap(manager.recentRealtime).delays
+        // It gets to its first stop early, to wait there
+        XCTAssertEqual(delays[stops[0].id], .init(arrival: 40, departure: 40))
+        XCTAssertEqual(delays[stops[first].id], .init(arrival: 50, departure: 50))
+        XCTAssertEqual(delays[stops[first + 1].id], .init(arrival: 70, departure: 70))
+    }
+
     func testUsesSavedPredictionsOffline() async throws {
         let trip = try XCTUnwrap(Self.schedule.trips.all.first)
         let stop = try XCTUnwrap(Self.schedule.stopTimes.byTripID(trip.tripId)?.first)
@@ -520,6 +624,30 @@ final class ArrivalCoreTests: XCTestCase {
             XCTAssertEqual(plan.legs.map { $0.stops.count - 1 }.reduce(0, +), trip.connections.count)
             XCTAssertTrue(plan.legs.allSatisfy { leg in zip(leg.stops, leg.stops.dropFirst()).allSatisfy { $0.departs <= $1.arrives } })
             XCTAssertEqual(plan.status(trains: manager.liveTrains(for: plan), at: plan.from.departs - 60).phase, .waiting)
+        }
+    }
+
+    /// Which trains BART schedules to meet the one before, so that they may wait for it.
+    func testTimedTransfers() async throws {
+        StubBART.error = .notConnectedToInternet
+        defer { StubBART.error = nil }
+        let manager = ArrivalDataManager(directory: directory.appendingPathComponent("Schedule"), realtime: RTManager(directory: directory.appendingPathComponent("Live"), session: StubBART.session))
+        try await manager.prepare()
+        await manager.loadData()
+        // The Orange and Antioch trains meet at 19th Street all day, but the quickest trip can change somewhere else. The airport
+        // train at Coliseum doesn't wait for anyone
+        for (from, to, isTimed) in [("FTVL", "ROCK", true), ("FTVL", "OAKL", false)] {
+            let start = try XCTUnwrap(manager.stations.byStopID(from)), end = try XCTUnwrap(manager.stations.byStopID(to))
+            var timed: [LiveTripPlan.Leg] = []
+            for case .tripPlan(let trip) in await manager.tripPlans(from: start, to: end, time: TripTime(type: .now), count: 10).map(\.type) {
+                let live = await manager.livePlan(for: trip), plan = try XCTUnwrap(live)
+                XCTAssertNotEqual(plan.legs[0].isTimed, true)
+                for (before, next) in zip(plan.legs, plan.legs.dropFirst()) where next.isTimed == true {
+                    XCTAssertTrue((0...180).contains(next.from.departs - before.to.arrives))
+                    timed.append(next)
+                }
+            }
+            XCTAssertEqual(!timed.isEmpty, isTimed, "\(from) to \(to)")
         }
     }
 

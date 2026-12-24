@@ -108,7 +108,7 @@ struct ArrivalPlan: View {
              
                     
                     Text("departs").font(.caption)
-                TimeDisplayText(self.appState.departure(of: Arrival(type: .tripPlan(self.trip))), mode: self.appState.tripDepartTimeDisplayMode)
+                TimeDisplayText(self.appState.departure(of: Arrival(type: .tripPlan(self.trip))), mode: self.appState.tripDepartTimeDisplayMode).late(self.appState.departureDelay(of: Arrival(type: .tripPlan(self.trip))))
             }.onTapGesture {
                 withAnimation {
                     self.appState.tripDepartTimeDisplayMode =  self.appState.tripDepartTimeDisplayMode == .etd ? .timeTill : .etd
@@ -119,7 +119,7 @@ struct ArrivalPlan: View {
                     
                     Text("arrives").font(.caption)
                
-                    TimeDisplayText(self.trip.connections.last?.expectedEndTime ?? Date(), mode: self.appState.tripArriveTimeDisplayMode)
+                    TimeDisplayText(self.trip.connections.last?.expectedEndTime ?? Date(), mode: self.appState.tripArriveTimeDisplayMode).late(self.trip.connections.last?.endDelay)
                 
             }.onTapGesture {
                 withAnimation {
@@ -170,7 +170,7 @@ struct ArrivalTrain: View {
                     Text("departs").font(.caption)
                 
                 
-                    TimeDisplayText(self.appState.departure(of: Arrival(type: .train(self.train))), mode: self.appState.trainTimeDisplayMode)
+                    TimeDisplayText(self.appState.departure(of: Arrival(type: .train(self.train))), mode: self.appState.trainTimeDisplayMode).late(self.appState.departureDelay(of: Arrival(type: .train(self.train))))
                
             }.onTapGesture {
                 withAnimation {

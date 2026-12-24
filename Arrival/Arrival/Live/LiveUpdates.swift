@@ -22,6 +22,15 @@ final class LiveUpdates: ObservableObject {
         set { UserDefaults.standard.set(newValue, forKey: Self.key) }
     }
     private var following: [String: Task<Void, Never>] = [:]
+    /// What `registrations` calls the trip while it has no Live Activity. The server then sends notifications about it.
+    private static let tripKey = "trip"
+    /// The server's ids to stop, until it has heard. It would go on about a trip that is over otherwise.
+    private static let stopsKey = "liveStops"
+    private var stops: [String] {
+        get { UserDefaults.standard.stringArray(forKey: Self.stopsKey) ?? [] }
+        set { UserDefaults.standard.set(newValue, forKey: Self.stopsKey) }
+    }
+    private var isStopping = false
     
     /// Whether they are allowed in Settings, and this device has them.
     var isAvailable: Bool {
@@ -33,7 +42,7 @@ final class LiveUpdates: ObservableObject {
     func resume(plan: LiveTripPlan?) {
         for activity in Activity<TripAttributes>.activities where activity.activityState != .dismissed {
             // Its trains can have changed since it started, but not where it goes
-            if let plan = plan, activity.attributes.destination == plan.to.name {
+            if let plan = plan, activity.attributes.destination == plan.to.name, activity.activityState == .active || activity.activityState == .stale {
                 self.tripPlan = plan
                 self.follow(activity, request: self.tripRequest(plan))
             } else {
@@ -46,18 +55,41 @@ final class LiveUpdates: ObservableObject {
             self.station = activity.attributes
             self.follow(activity, request: Self.request(for: activity.attributes))
         }
-        let known = Set(Activity<TripAttributes>.activities.map({ $0.id }) + Activity<StationAttributes>.activities.map({ $0.id }))
+        var known = Set(Activity<TripAttributes>.activities.map({ $0.id }) + Activity<StationAttributes>.activities.map({ $0.id }))
+        if let plan = plan {
+            known.insert(Self.tripKey)
+            if (self.tripPlan == nil) {
+                // Its Live Activity is gone, but the trip goes on
+                self.needsTripActivity = true
+                self.changeTrip(plan)
+            }
+        }
         for id in self.registrations.keys where !known.contains(id) {
             self.unregister(id)
         }
+        // From before, if there was no signal
+        self.sendStops()
     }
     
     // MARK: Trips
     
     func start(_ plan: LiveTripPlan, status: LiveTripStatus) async {
         await self.endTrips(with: nil)
+        self.needsTripActivity = false
         self.tripPlan = plan
-        self.start(TripAttributes(plan), content: Self.content(status), request: self.tripRequest(plan))
+        if (!self.start(TripAttributes(plan), content: Self.content(status), request: self.tripRequest(plan))) {
+            self.changeTrip(plan)
+        }
+    }
+    /// Whether the app started with a trip that is still going, but without its Live Activity.
+    private var needsTripActivity = false
+    /// Puts the trip back on the Lock Screen after the app was closed. Only works while the app is on screen.
+    func restoreTrip(_ plan: LiveTripPlan, status: LiveTripStatus) {
+        guard self.needsTripActivity, self.tripPlan != nil, self.trips.isEmpty else {
+            return
+        }
+        // Not again if someone closes it after this
+        self.needsTripActivity = !self.start(TripAttributes(plan), content: Self.content(status), request: self.tripRequest(plan))
     }
     /// - Parameter notice: something to alert someone about, even if nothing else changed.
     func update(_ status: LiveTripStatus, notice: LiveNotice? = nil) async {
@@ -80,7 +112,7 @@ final class LiveUpdates: ObservableObject {
     }
     /// Whether the server is updating the trip.
     var isTripServed: Bool {
-        return self.trips.contains(where: { self.registrations[$0.id] != nil })
+        return self.registrations[Self.tripKey] != nil || self.trips.contains(where: { self.registrations[$0.id] != nil })
     }
     /// Whether the trip on the Lock Screen is already this far along, such as when the server was first.
     func shows(_ status: LiveTripStatus) -> Bool {
@@ -101,9 +133,20 @@ final class LiveUpdates: ObservableObject {
         self.isAlertedByApp = isAlerted
         self.changeTrip(plan)
     }
+    /// How to say that a train is late. Nil until that is known.
+    private var delayAlerts: LiveDelayAlerts? = nil
+    func setDelayAlerts(_ alerts: LiveDelayAlerts) {
+        guard self.delayAlerts != alerts else {
+            return
+        }
+        self.delayAlerts = alerts
+        if let plan = self.tripPlan {
+            self.changeTrip(plan)
+        }
+    }
     private var sending: Task<Void, Never>? = nil
     private func tripRequest(_ plan: LiveTripPlan) -> (String) -> LiveRequest {
-        return {[weak self] token in LiveRequest(token: token, isDevelopment: LiveServer.isDevelopment, trip: self?.tripPlan ?? plan, isAlertedByApp: self?.isAlertedByApp) }
+        return {[weak self] token in LiveRequest(token: token, isDevelopment: LiveServer.isDevelopment, channel: Usage.channel, trip: self?.tripPlan ?? plan, isAlertedByApp: self?.isAlertedByApp, delays: self?.delayAlerts ?? TripDelays.alerts) }
     }
     /// Has the server follow other trains.
     func changeTrip(_ plan: LiveTripPlan) {
@@ -113,17 +156,37 @@ final class LiveUpdates: ObservableObject {
     }
     /// Tries to tell the server about the last change, if that hasn't worked yet.
     func sendTrip() {
-        guard self.isTripUnsent, self.sending == nil, let plan = self.tripPlan, let server = LiveServer.shared, let activity = self.trips.first, let token = activity.pushToken else {
+        guard self.isTripUnsent, self.sending == nil, let plan = self.tripPlan, let server = LiveServer.shared, let target = self.tripTarget else {
+            self.sendStops()
             return
         }
         self.sending = Task {
             // The server replaces what it had for the same token
-            if let id = try? await server.start(self.tripRequest(plan)(Self.text(token))) {
-                self.registrations[activity.id] = id
-                self.isTripUnsent = self.tripPlan != plan
+            let request = self.tripRequest(plan)(target.token)
+            if let id = try? await server.start(request) {
+                if (self.tripPlan == nil) {
+                    // Ended meanwhile
+                    self.stops.append(id)
+                } else {
+                    self.registrations[target.key] = id
+                    if (target.key != Self.tripKey) {
+                        self.registrations.removeValue(forKey: Self.tripKey)
+                    }
+                }
+                // Any of it can have changed meanwhile
+                self.isTripUnsent = self.tripPlan.map({ self.tripRequest($0)(self.tripTarget?.token ?? request.token) != request }) ?? false
             }
             self.sending = nil
+            self.sendStops()
         }
+    }
+    /// Where to send updates about the trip: to its Live Activity, or only as notifications without one. Nil if there is
+    /// nowhere to send them yet.
+    private var tripTarget: (key: String, token: String)? {
+        if let activity = self.trips.first {
+            return activity.pushToken.map({ (activity.id, Self.text($0)) })
+        }
+        return TripDelays.alerts.token == nil ? nil : (Self.tripKey, "")
     }
     /// Waits for that, for when the app is about to be paused.
     func finishSending() async {
@@ -134,6 +197,7 @@ final class LiveUpdates: ObservableObject {
     func endTrips(with status: LiveTripStatus?) async {
         self.tripPlan = nil
         self.isTripUnsent = false
+        self.unregister(Self.tripKey)
         for activity in Activity<TripAttributes>.activities {
             await self.end(activity, with: status.map({ ActivityContent(state: $0, staleDate: nil) }))
         }
@@ -172,7 +236,7 @@ final class LiveUpdates: ObservableObject {
         return ActivityContent(state: status, staleDate: next.map({ max($0, .now) + 30 }), relevanceScore: 50)
     }
     private static func request(for attributes: StationAttributes) -> (String) -> LiveRequest {
-        return { LiveRequest(token: $0, isDevelopment: LiveServer.isDevelopment, station: .init(station: attributes.station, direction: attributes.direction, trains: attributes.trains)) }
+        return { LiveRequest(token: $0, isDevelopment: LiveServer.isDevelopment, channel: Usage.channel, station: .init(station: attributes.station, direction: attributes.direction, trains: attributes.trains)) }
     }
     
     // MARK: Both
@@ -223,6 +287,10 @@ final class LiveUpdates: ObservableObject {
                 }
                 group.addTask { @MainActor in
                     for await state in activity.activityStateUpdates where state == .ended || state == .dismissed {
+                        if (activity.attributes is TripAttributes), let plan = self.tripPlan, self.trips.isEmpty {
+                            // Someone closed it, but the trip goes on
+                            self.changeTrip(plan)
+                        }
                         self.unregister(activity.id)
                         if (activity.attributes is StationAttributes && Activity<StationAttributes>.activities.allSatisfy({ $0.activityState != .active && $0.activityState != .stale })) {
                             self.station = nil
@@ -246,6 +314,10 @@ final class LiveUpdates: ObservableObject {
                     return true
                 }
                 self.registrations[id] = try await server.start(request(token))
+                if (self.trips.contains(where: { $0.id == id })) {
+                    // The server replaced what it had for the trip without a Live Activity
+                    self.registrations.removeValue(forKey: Self.tripKey)
+                }
                 return true
             } catch {
                 print("error asking for live updates", error)
@@ -263,9 +335,27 @@ final class LiveUpdates: ObservableObject {
         guard let registration = self.registrations.removeValue(forKey: id) else {
             return
         }
+        self.stops.append(registration)
+        self.sendStops()
+    }
+    /// Has the server stop with what is over. Tried again later if that doesn't work.
+    private func sendStops() {
+        // A trip that goes on without its Live Activity is sent first, because then the server still knows what it has said
+        guard !self.isStopping, !self.stops.isEmpty, self.sending == nil, !(self.isTripUnsent && self.tripTarget != nil), let server = LiveServer.shared else {
+            return
+        }
+        self.isStopping = true
         Task {
-            // The server also gives up by itself, when Apple says that the Live Activity is gone
-            try? await LiveServer.shared?.stop(registration)
+            for id in self.stops {
+                do {
+                    try await server.stop(id)
+                } catch let error as URLError where error.code != .badServerResponse {
+                    // No signal. Any answer means that the server doesn't have it anymore
+                    break
+                } catch {}
+                self.stops.removeAll(where: { $0 == id })
+            }
+            self.isStopping = false
         }
     }
     private func end<Attributes: ActivityAttributes>(_ activity: Activity<Attributes>, with content: ActivityContent<Attributes.ContentState>?) async {

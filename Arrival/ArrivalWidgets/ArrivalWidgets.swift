@@ -40,7 +40,7 @@ struct Countdown: View {
     }
     var body: some View {
         if (self.date.timeIntervalSinceNow > 60 * 60) {
-            Text(self.date, format: Self.clock)
+            Text(Self.clock(self.date))
         } else if (self.date.timeIntervalSinceNow >= 60) {
             HStack(alignment: .lastTextBaseline, spacing: 2) {
                 self.minutes
@@ -59,11 +59,29 @@ struct Countdown: View {
             }.fixedSize()
         }.clipped().monospacedDigit()
     }
-    /// BART's own time, wherever the phone is.
-    static let clock: Date.FormatStyle = {
+    /// BART's own time, wherever the phone is. In words already, because a Live Activity shows dates in the phone's time zone
+    /// even with a format that has another one.
+    static func clock(_ date: Date) -> String {
+        return date.formatted(Self.clockStyle).lowercased().filter({ !$0.isWhitespace })
+    }
+    private static let clockStyle: Date.FormatStyle = {
         var style = Date.FormatStyle(date: .omitted, time: .shortened)
         style.locale = Locale(identifier: "en_US")
         style.timeZone = TimeZone(identifier: "America/Los_Angeles")!
         return style
     }()
+}
+
+/// How many minutes late something is, after its time. Looks like `late` in the app.
+struct LateMinutes: View {
+    let minutes: Int
+    var body: some View {
+        Text("(+\(self.minutes))").font(.caption.bold()).fixedSize().accessibilityLabel("\(self.minutes) min late")
+    }
+    /// The app's red for dark backgrounds, which Live Activities always have.
+    static let color = Color(red: 1, green: 0.42, blue: 0.38)
+    /// Nil if it isn't late enough to show. The same as `Lateness.least` in the app: one or two minutes are normal.
+    static func of(_ delay: Int?) -> Int? {
+        return delay.flatMap({ $0 >= 3 * 60 ? $0 / 60 : nil })
+    }
 }

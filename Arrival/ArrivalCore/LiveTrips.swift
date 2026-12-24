@@ -14,6 +14,8 @@ public struct TripChoice {
     public let run: LiveRun
     /// When it gets someone to where they're going.
     public let arrives: Date
+    /// How late that is.
+    public let delay: TimeInterval
     /// Where to change trains on the way.
     public let changes: [String]
 }
@@ -35,7 +37,22 @@ public extension ArrivalDataManager {
                 isConnector = false
             }
         }
-        return LiveTripPlan(legs: legs)
+        return LiveTripPlan(legs: await self.findingTimed(legs))
+    }
+    /// Marks the trains that BART schedules to meet the one before.
+    private func findingTimed(_ legs: [LiveTripPlan.Leg]) async -> [LiveTripPlan.Leg] {
+        var legs = legs
+        for index in legs.indices.dropFirst() {
+            legs[index].isTimed = await self.isTimed(from: legs[index - 1], to: legs[index])
+        }
+        return legs
+    }
+    /// BART lists 0 minutes to change between the lines that can meet. Not all of their trains do, so they have to be close too.
+    private func isTimed(from before: LiveTripPlan.Leg, to next: LiveTripPlan.Leg) async -> Bool {
+        guard (0...3 * 60).contains(next.from.departs - before.to.arrives), let schedule = await self.wholeSchedule(), let from = schedule.db.trips.byTripID(before.trip), let to = schedule.db.trips.byTripID(next.trip), let off = schedule.db.stopTimes.byTripID(before.trip)?.first(where: { $0.stopSequence == before.to.sequence })?.platformId, let on = schedule.db.stopTimes.byTripID(next.trip)?.first(where: { $0.stopSequence == next.from.sequence })?.platformId else {
+            return false
+        }
+        return schedule.db.transfers.all.contains(where: { $0.minTransferTime == 0 && $0.transferType != .transferNotPossible && $0.fromPlatformId == off && $0.toPlatformId == on && $0.fromRouteID == from.routeId && $0.toRouteID == to.routeId })
     }
     /// What BART is predicting for each train of a trip.
     func liveTrains(for plan: LiveTripPlan) -> [LiveTrain?] {
@@ -140,7 +157,7 @@ public extension ArrivalDataManager {
                         return nil
                     }
                     let arrives = way.status(trains: self.liveTrains(for: way), at: now).finishes
-                    return (position, TripChoice(run: run, arrives: Date(timeIntervalSince1970: TimeInterval(arrives)), changes: way.legs[index...].dropLast().map(\.to.name)))
+                    return (position, TripChoice(run: run, arrives: Date(timeIntervalSince1970: TimeInterval(arrives)), delay: TimeInterval(arrives - way.to.arrives), changes: way.legs[index...].dropLast().map(\.to.name)))
                 }
             }
             return await group.reduce(into: [:], { found, next in
@@ -155,7 +172,7 @@ public extension ArrivalDataManager {
         guard let rest = await self.livePlan(for: rest) else {
             return nil
         }
-        return LiveTripPlan(legs: Array(plan.legs[..<index]) + rest.legs)
+        return LiveTripPlan(legs: await self.findingTimed(Array(plan.legs[..<index]) + rest.legs))
     }
     /// Noon on a day of service that GTFS writes such as "20261225".
     private static func day(_ text: String) -> Date? {

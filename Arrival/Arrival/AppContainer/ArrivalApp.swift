@@ -7,8 +7,20 @@
 
 import SwiftUI
 
+/// Only iOS itself can say where notifications for this phone go.
+final class ArrivalAppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        TripDelays.setToken(deviceToken)
+    }
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        // The Live Activity says when a train is late then
+        print("error registering for notifications", error)
+    }
+}
+
 @main
 struct ArrivalApp: App {
+    @UIApplicationDelegateAdaptor(ArrivalAppDelegate.self) private var delegate
     @StateObject private var appState = AppState.shared
     init() {
         CrashReports.shared.start()

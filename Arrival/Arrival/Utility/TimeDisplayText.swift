@@ -47,6 +47,40 @@ extension Date {
     }
 }
 
+/// How late something is, as it goes after a time.
+enum Lateness {
+    /// BART's own timetable is about a minute later than the published one, and trains usually leave a bit after that. So
+    /// one or two minutes aren't late yet.
+    static let least: TimeInterval = 3 * 60
+    /// Whole minutes. Nil if it isn't late enough to show.
+    static func minutes(_ delay: TimeInterval?) -> Int? {
+        return delay.flatMap({ $0 >= Self.least ? Int($0 / 60) : nil })
+    }
+    /// Brighter in the dark, to be easy to read on both.
+    static let color = Color(uiColor: UIColor(dynamicProvider: { $0.userInterfaceStyle == .dark ? UIColor(red: 1, green: 0.42, blue: 0.38, alpha: 1) : UIColor(red: 0.84, green: 0.1, blue: 0.1, alpha: 1) }))
+}
+extension View {
+    /// Puts how many minutes late it is after a time, such as "(+6)", and makes it red.
+    /// - Parameter color: something else than red, where that can't be read.
+    func late(_ delay: TimeInterval?, color: Color? = nil) -> some View {
+        self.modifier(LateTime(minutes: Lateness.minutes(delay), color: color ?? Lateness.color))
+    }
+}
+private struct LateTime: ViewModifier {
+    let minutes: Int?
+    let color: Color
+    func body(content: Content) -> some View {
+        if let minutes = self.minutes {
+            HStack(alignment: .lastTextBaseline, spacing: 3) {
+                content
+                Text("(+\(minutes))").font(.caption.bold()).accessibilityLabel("\(minutes) min late")
+            }.foregroundColor(self.color).lineLimit(1).fixedSize()
+        } else {
+            content
+        }
+    }
+}
+
 public struct TimeDisplayText: View {
     let font: Font
     let timeText: String

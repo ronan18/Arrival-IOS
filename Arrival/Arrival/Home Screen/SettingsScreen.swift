@@ -7,11 +7,13 @@
 
 import SwiftUI
 import ArrivalCore
+import ArrivalLive
 
 struct SettingsScreen: View {
     @EnvironmentObject var appState: AppState
     @AppStorage("displayNavigationTime") var displayNavigationTime = true
     @AppStorage(TripLocator.key) var followTripLocation = true
+    @AppStorage(TripDelays.key) var delayAlertMinutes = LiveDelayAlerts.standard
     @AppStorage(Usage.key) var shareUsage = true
     @AppStorage(RideSharing.key) var improvePredictions = true
     @AppStorage(ArrivalDataManager.extraTransferMinutesKey) var extraTransferMinutes = 0
@@ -49,6 +51,16 @@ struct SettingsScreen: View {
                     Toggle("Use location in trip mode", isOn: self.$followTripLocation).onChange(of: self.followTripLocation, perform: {_ in
                         ActiveTrip.shared.updateLocator()
                         RideSharing.shared.settingChanged()
+                    })
+                }
+                Section(header: Text("Delays"), footer: Text("Get a delay notification for your trips").foregroundColor(.gray)) {
+                    Picker("Delay notifications", selection: self.$delayAlertMinutes) {
+                        Text("Off").tag(0)
+                        ForEach(LiveDelayAlerts.choices, id: \.self) {minutes in
+                            Text("\(minutes) min").tag(minutes)
+                        }
+                    }.onChange(of: self.delayAlertMinutes, perform: {_ in
+                        TripDelays.settingChanged()
                     })
                 }
                 if (RideSharing.isAvailable) {
