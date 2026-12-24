@@ -132,7 +132,9 @@ public class ArrivalDataManager {
         guard serviceDay.isInCurrentServiceDay, let realtime = self.recentRealtime, let stops = self.schedule?.db.stopTimes.byTripID(trip), let index = stops.firstIndex(where: { $0.id == stopTimeId }) else {
             return nil
         }
-        return stops[..<index].reversed().lazy.compactMap({ realtime.delays[$0.id] }).first.map({ .init(arrival: $0.departure, departure: $0.departure) })
+        // The trains on both sides of Pittsburg/Bay Point have the same trip, but the one from Antioch being late says nothing about the other
+        let isMain = !TripPlan.connectorStations.contains(stops[index].stopId)
+        return TrainRules.lastKnown(before: index, { isMain && TripPlan.connectorStations.contains(stops[$0].stopId) ? nil : realtime.delays[stops[$0].id]?.departure }).map({ .init(arrival: $0, departure: $0) })
     }
     /// The platforms trains are really using, by stop time. BART only lists them for today's trains.
     private var currentPlatforms: [String: String] = [:]
@@ -344,10 +346,10 @@ public class ArrivalDataManager {
     }
     /// Looks for trains, and only in the next schedule too if that could have some.
     /// - Parameter time: when to look from.
+    /// - Parameter reach: how far a search goes before it looks any further.
     /// - Parameter search: finds nothing if there are no trains.
-    private func search<Found>(from time: Date, _ search: (ArrivalGTFSCore) async -> [Found]) async -> [Found] {
-        // The first few hours are what a search goes through before it looks any further
-        guard let schedule = await self.wholeSchedule(until: time + 4 * 60 * 60) else {
+    private func search<Found>(from time: Date, reaching reach: TimeInterval = 4 * 60 * 60, _ search: (ArrivalGTFSCore) async -> [Found]) async -> [Found] {
+        guard let schedule = await self.wholeSchedule(until: time + reach) else {
             return []
         }
         let found = await search(schedule)
@@ -453,7 +455,7 @@ public class ArrivalDataManager {
     
     public func trains(from station: Stop, at: Date) async -> [Arrival] {
         func trains(in schedule: ArrivalGTFSCore) async -> [Arrival] {
-            return await schedule.arrivals(for: station, at: at, realtime: self.recentRealtime).compactMap {time in
+            return await schedule.arrivals(for: station, at: at, realtime: self.recentRealtime, pastNight: true).compactMap {time in
                 guard let trip = schedule.db.trips.byTripID(time.tripId), let route = schedule.db.routes.byRouteID(trip.routeId) else {
                     return nil
                 }
@@ -464,7 +466,7 @@ public class ArrivalDataManager {
         if let board = self.scheduleLock.withLock({ self.boardStation == station.stopId ? self.currentSchedule : nil }) {
             return await trains(in: board)
         }
-        return await self.search(from: at, trains)
+        return await self.search(from: at, reaching: ArrivalGTFSCore.nightAhead, trains)
     }
     /// The setting for how many more minutes someone wants to get to another platform, except across the same island.
     public static let extraTransferMinutesKey = "extraTransferMinutes"
@@ -508,11 +510,11 @@ public class ArrivalDataManager {
     
     /// Finds the scheduled trip for a train that BART reports under a number that isn't in the schedule.
     private static func scheduledTrip(for update: TransitRealtime_TripUpdate, in schedule: ArrivalGTFSCore) -> Trip? {
-        guard let stop = update.stopTimeUpdate.first(where: { $0.departure.time > 0 }) else {
-            return nil
-        }
-        let scheduled = Date(timeIntervalSince1970: TimeInterval(stop.departure.time) - TimeInterval(stop.departure.delay))
-        return schedule.trip(leaving: stop.stopID, around: scheduled)
+        let stops = update.stopTimeUpdate.filter({ $0.departure.time > 0 }).map({ (platform: $0.stopID, leaves: Int($0.departure.time) - Int($0.departure.delay)) })
+        let trip = TrainRules.scheduledTrain(for: stops, departures: {platform, time in
+            schedule.departures(from: platform, around: Date(timeIntervalSince1970: TimeInterval(time))).map({ ($0.tripId, Int($0.departs.timeIntervalSince1970)) })
+        })
+        return trip.flatMap({ schedule.db.trips.byTripID($0) })
     }
     
     /// How much later than the published time BART expects a train.
@@ -528,12 +530,6 @@ public class ArrivalDataManager {
         let delay = Int32(clamping: time - Int64(Date(bartTime: published, on: day).timeIntervalSince1970))
         // The timetables are never this different, so it's from another day of service
         return isScheduled && abs(Int64(delay) - Int64(reported)) > 10 * 60 ? reported : delay
-    }
-    
-    /// How much to add to a delay, in seconds.
-    private static func correct(_ published: String, late delay: Int32, on day: Date, at station: String, with train: inout CorrectedTrain) -> Int32 {
-        let ahead = Date(bartTime: published, on: day).timeIntervalSince(day) + TimeInterval(delay)
-        return Int32(train.seconds(ahead: Int(ahead), station: station))
     }
     
      func handleRTUpdate(_ feedMessage: TransitRealtime_FeedMessage) async {
@@ -606,15 +602,12 @@ public class ArrivalDataManager {
                // BART counts delays from a timetable of its own, about a minute later than the published one. So go by its times
                arrival = Self.delay(stopTimeUpdate.hasArrival ? stopTimeUpdate.arrival.time : stopTimeUpdate.departure.time, from: stopTime.arrivalTime, on: predicted, reported: arrival, isScheduled: known != nil)
                departure = Self.delay(stopTimeUpdate.hasDeparture ? stopTimeUpdate.departure.time : stopTimeUpdate.arrival.time, from: (last ?? stopTime).departureTime, on: predicted, reported: departure, isScheduled: known != nil)
-               // Where a train starts, BART's arrival is when it gets there to wait
-               if (known != nil && stopTime.stopSequence == 0) {
-                   arrival = departure
-               }
-               // Not where a train starts, or for the Antioch trains: see `PredictionCorrection`. The server does the same
-               if (known != nil && stopTime.stopSequence > 0) {
-                   arrival += Self.correct(stopTime.arrivalTime, late: arrival, on: predicted, at: stopTime.stopId, with: &train)
-                   departure += Self.correct((last ?? stopTime).departureTime, late: departure, on: predicted, at: stopTime.stopId, with: &train)
-               }
+               let arrives = Int(Date(bartTime: stopTime.arrivalTime, on: predicted).timeIntervalSince1970), departs = Int(Date(bartTime: (last ?? stopTime).departureTime, on: predicted).timeIntervalSince1970)
+               let isFirst = stopTime.stopSequence == 0
+               let shown = train.times(arrives: arrives + Int(arrival), departs: departs + Int(departure), made: Int(predicted.timeIntervalSince1970), station: stopTime.stopId, isFirst: isFirst, isShuttle: known == nil)
+               departure = Int32(clamping: (shown.departs ?? departs) - departs)
+               // The schedule can have a train arrive where it starts before it leaves there
+               arrival = isFirst && known != nil ? departure : Int32(clamping: (shown.arrives ?? arrives) - arrives)
                func use(_ id: String, arrival: Int32, departure: Int32) {
                    platforms[id] = stopTimeUpdate.stopID
                    updates.delays[id] = .init(arrival: TimeInterval(arrival), departure: TimeInterval(departure))
@@ -627,7 +620,6 @@ public class ArrivalDataManager {
                    use(id, arrival: arrival, departure: departure)
                }
            })
-           
         }
          print("realtime updates for", rtStopTimes.count, "stops")
          // Planned around too, since getting to another platform can take longer
@@ -708,7 +700,27 @@ public struct Arrival: Identifiable {
             return plan.connections.first?.startTime ?? .now
         }
     }
-    public var type: ArrivalType
+     /// Noon on the day of service it is part of. That goes on until 3am.
+    public var serviceDay: Date? {
+        switch self.type {
+        case .train(let train):
+            return train.stopTime.serviceDay
+        case .tripPlan(let plan):
+            return plan.connections.first?.serviceDay
+        }
+    }
+    /// Where the last trains of one day are followed by the first ones of the next.
+    /// - Parameter arrivals: soonest first.
+    /// - Parameter departure: when one leaves.
+    /// - Returns: how long there are no trains, by the id of the first one after that.
+    public static func nights(in arrivals: [Arrival], departure: (Arrival) -> Date) -> [String: TimeInterval] {
+        return zip(arrivals, arrivals.dropFirst()).reduce(into: [:], {nights, pair in
+            if let before = pair.0.serviceDay, let after = pair.1.serviceDay, before < after {
+                nights[pair.1.id] = departure(pair.1).timeIntervalSince(departure(pair.0))
+            }
+        })
+    }
+   public var type: ArrivalType
     
     public init(type: ArrivalType) {
         self.type = type
@@ -795,7 +807,7 @@ public struct TripPlan: Identifiable {
     }
     
     /// The stations that only the train between Pittsburg/Bay Point and Antioch serves.
-    private static let connectorStations: Set<String> = ["PCTR", "ANTC"]
+    static let connectorStations: Set<String> = ["PCTR", "ANTC"]
     
     /// Whether someone staying on the same trip has to change trains between two stops.
     private static func changesToConnector(_ arriving: Connection, _ leaving: Connection) -> Bool {

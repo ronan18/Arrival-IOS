@@ -99,6 +99,29 @@ final class ArrivalCoreTests: XCTestCase {
         }
     }
 
+    func testShowsTheNightBetweenTheLastAndFirstTrains() async throws {
+        let manager = ArrivalDataManager(directory: directory)
+        await manager.loadData()
+        let rockridge = try XCTUnwrap(Self.schedule.stations.byStopID("ROCK"))
+        let calendar = Calendar(identifier: .gregorian)
+        func trains(_ hour: Int, _ minute: Int = 0) async throws -> [Arrival] {
+            let time = try XCTUnwrap(calendar.date(from: DateComponents(timeZone: TimeZone(identifier: "America/Los_Angeles"), year: 2026, month: 12, day: 24, hour: hour, minute: minute)))
+            return await manager.trains(from: rockridge, at: time)
+        }
+        let late = try await trains(0, 30)
+        let nights = Arrival.nights(in: late, departure: \.arrivalTime)
+        let first = try XCTUnwrap(late.firstIndex(where: { nights[$0.id] != nil }))
+        XCTAssertEqual(nights.count, 1)
+        XCTAssertGreaterThan(first, 0)
+        XCTAssertEqual(nights[late[first].id], late[first].arrivalTime.timeIntervalSince(late[first - 1].arrivalTime))
+        XCTAssertGreaterThan(nights[late[first].id] ?? 0, 3 * 3600)
+        // Once the last one has left, there is nothing before the morning's
+        for trains in [try await trains(2), try await trains(10)] {
+            XCTAssertFalse(trains.isEmpty)
+            XCTAssertTrue(Arrival.nights(in: trains, departure: \.arrivalTime).isEmpty)
+        }
+    }
+
     func testMatchesTrainsThatArentInTheSchedule() async throws {
         let manager = ArrivalDataManager(directory: directory)
         await manager.loadData()
@@ -323,6 +346,53 @@ final class ArrivalCoreTests: XCTestCase {
         }
         XCTAssertEqual(train(from: unknown)?.departs, stop(unknown).departs + 300)
         XCTAssertEqual(train(from: stops[4])?.isSkipped, true)
+    }
+
+    /// On December 24, 2026 the train from Antioch stood still, while the one it should have met left on time.
+    func testTheAntiochTrainIsLateByItself() async throws {
+        let manager = ArrivalDataManager(directory: directory, correctionFile: directory.appendingPathComponent("correction.json"))
+        await manager.loadData()
+        let whole = await manager.wholeSchedule(), schedule = try XCTUnwrap(whole)
+        let stops = try XCTUnwrap(Self.schedule.trips.all.lazy.compactMap({ Self.schedule.stopTimes.byTripID($0.tripId) }).first(where: { $0.count > 5 && $0.prefix(3).map(\.stopId) == ["ANTC", "PCTR", "PITT"] }))
+        let onTime = RealtimeUpdates.Delay(arrival: 0, departure: 0)
+        XCTAssertTrue(manager.setRealtime(RealtimeUpdates(day: .now, delays: [stops[0].id: onTime, stops[1].id: .init(arrival: 1200, departure: 1200), stops[2].id: onTime, stops[3].id: onTime]), madeAt: 100, for: schedule, onlyStation: nil))
+        func leg(_ stops: ArraySlice<StopTime>) -> LiveTripPlan.Leg {
+            .init(trip: stops.first!.tripId, day: Date.now.bartServiceDay, destination: "", color: nil, isConnector: stops.first!.stopId == "PITT", stops: stops.map {
+                .init(station: $0.stopId, name: $0.stopId, sequence: $0.stopSequence, arrives: Int(Date(bartTime: $0.arrivalTime, on: .now).timeIntervalSince1970), departs: Int(Date(bartTime: $0.departureTime, on: .now).timeIntervalSince1970))
+            })
+        }
+        let plan = try XCTUnwrap(LiveTripPlan(legs: [leg(stops[0...2]), leg(stops[2...5])])), trains = manager.liveTrains(for: plan)
+        XCTAssertNil(trains[0]?.stops["PITT"])
+        let status = plan.boarding(0).status(trains: trains, at: plan.from.departs + 120)
+        XCTAssertEqual([status.arrives - plan.legs[0].to.arrives, status.late], [1200, 1200])
+        // The other train still goes by its own time
+        XCTAssertEqual(trains[1]?.stops["PITT"]?.departs, plan.legs[1].from.departs)
+        // Also once it has left, and BART only lists the stops after that
+        XCTAssertTrue(manager.setRealtime(RealtimeUpdates(day: .now, delays: [stops[1].id: .init(arrival: 1200, departure: 1200), stops[3].id: onTime]), madeAt: 200, for: schedule, onlyStation: nil))
+        XCTAssertNil(manager.liveTrains(for: plan)[1]?.stops["PITT"])
+    }
+
+    func testFindsTheNextTrainAfterTheAntiochTrain() async throws {
+        StubBART.error = .notConnectedToInternet
+        defer { StubBART.error = nil }
+        let manager = ArrivalDataManager(directory: directory.appendingPathComponent("Schedule"), realtime: RTManager(directory: directory.appendingPathComponent("Live"), session: StubBART.session))
+        try await manager.prepare()
+        await manager.loadData()
+        let start = try XCTUnwrap(manager.stations.byStopID("ANTC")), end = try XCTUnwrap(manager.stations.byStopID("POWL"))
+        // Some time tomorrow, when there are trains
+        let noon = Date.now + 24 * 60 * 60
+        let time = try XCTUnwrap(Calendar(identifier: .gregorian).date(bySettingHour: 12, minute: 0, second: 0, of: noon))
+        let found = await manager.tripPlans(from: start, to: end, time: TripTime(type: .leave, time: time))
+        guard case .tripPlan(let trip)? = found.first?.type else { return XCTFail("no trip") }
+        let live = await manager.livePlan(for: trip), plan = try XCTUnwrap(live)
+        XCTAssertEqual(plan.legs[0].trip, plan.legs[1].trip)
+        let arrives = Date(timeIntervalSince1970: TimeInterval(plan.legs[0].to.arrives + 15 * 60))
+        let other = await manager.replan(plan.boarding(0), afterShuttle: 1, arrives: arrives), new = try XCTUnwrap(other)
+        XCTAssertEqual(new.legs[0], plan.boarding(0).legs[0])
+        XCTAssertNotEqual(new.legs[1].trip, plan.legs[1].trip)
+        XCTAssertGreaterThanOrEqual(new.legs[1].from.departs, Int(arrives.timeIntervalSince1970))
+        XCTAssertEqual([new.legs[1].from.station, new.to.station], ["PITT", "POWL"])
+        XCTAssertFalse(new.legs[1].isConnector)
     }
 
     func testUsesSavedPredictionsOffline() async throws {

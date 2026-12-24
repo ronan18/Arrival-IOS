@@ -101,6 +101,9 @@ final class WatchModel: ObservableObject {
         self.settle()
         self.location.refresh()
         self.refresh()
+        Task {
+            await WatchServer.prepare()
+        }
         self.ticking = Task {
             while !Task.isCancelled {
                 self.tick()

@@ -6,12 +6,19 @@
 //
 
 import SwiftUI
+import UserNotifications
 
 /// Only iOS itself can say where notifications for this phone go.
-final class ArrivalAppDelegate: NSObject, UIApplicationDelegate {
+final class ArrivalAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         ScheduleRefresher.register()
+        UNUserNotificationCenter.current().delegate = self
         return true
+    }
+    /// Without this iOS doesn't show notifications while the app is open.
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        let isPush = notification.request.trigger is UNPushNotificationTrigger
+        return await TripBuzz.options(isPush: isPush)
     }
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
         TripDelays.setToken(deviceToken)

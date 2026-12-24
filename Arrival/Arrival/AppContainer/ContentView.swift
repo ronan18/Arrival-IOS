@@ -18,8 +18,6 @@ struct ContentView: View {
             if let plan = self.trip.plan, let status = self.trip.status, !self.unfolding.isRunning {
                 TripSurface(plan: plan, status: status, collapsed: self.trip.isShowing ? 0 : 1).environmentObject(appState).allowsHitTesting(!self.trip.isEnding).transition(.asymmetric(insertion: .move(edge: .bottom), removal: .offset(y: 260))).zIndex(1) // It is only a card by the time it goes
             }
-        }.overlay(alignment: .top) {
-            TripMessage()
         }.onOpenURL(perform: {link in
             Task {
                 await self.appState.open(link)

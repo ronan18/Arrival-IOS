@@ -114,6 +114,9 @@
 		C5B200392EE0000200000001 /* StationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5B2001B2EE0000200000001 /* StationView.swift */; };
 		C5B2003A2EE0000200000001 /* TripView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5B2001C2EE0000200000001 /* TripView.swift */; };
 		C5B2003B2EE0000200000001 /* TripStopsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5B2001D2EE0000200000001 /* TripStopsView.swift */; };
+		C5B200422EE0000200000001 /* TripProgressBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5B200412EE0000200000001 /* TripProgressBar.swift */; };
+		C5B200432EE0000200000001 /* TripProgressBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5B200412EE0000200000001 /* TripProgressBar.swift */; };
+		C5B200402EE0000200000001 /* AppSignature.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5B10E512EE0000100000001 /* AppSignature.swift */; };
 		C5B2003C2EE0000200000001 /* LiveParts.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5B200112EE0000200000001 /* LiveParts.swift */; };
 		C5B2003D2EE0000200000001 /* TripMoment.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5B200122EE0000200000001 /* TripMoment.swift */; };
 		C5B2003E2EE0000200000001 /* WatchMessages.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5B200132EE0000200000001 /* WatchMessages.swift */; };
@@ -299,6 +302,7 @@
 		C5DD85C92A856FA800035F6B /* gtfs-rt.pb.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "gtfs-rt.pb.swift"; sourceTree = "<group>"; };
 		C5DD85CB2A85DF1C00035F6B /* AppState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppState.swift; sourceTree = "<group>"; };
 		C5E1F0B02A8B9E1600B9AA9E /* StationCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StationCard.swift; sourceTree = "<group>"; };
+		C5B200412EE0000200000001 /* TripProgressBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TripProgressBar.swift; sourceTree = "<group>"; };
 		C5B200112EE0000200000001 /* LiveParts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveParts.swift; sourceTree = "<group>"; };
 		C5B200122EE0000200000001 /* TripMoment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TripMoment.swift; sourceTree = "<group>"; };
 		C5B200132EE0000200000001 /* WatchMessages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchMessages.swift; sourceTree = "<group>"; };
@@ -546,6 +550,7 @@
 				C5B100A62EE0000100000001 /* WidgetPublisher.swift */,
 				C5B100F62EE0000100000001 /* ScheduleRefresher.swift */,
 				C5B100A22EE0000100000001 /* WidgetSnapshot.swift */,
+				C5B200412EE0000200000001 /* TripProgressBar.swift */,
 				C5B200112EE0000200000001 /* LiveParts.swift */,
 				C5B200122EE0000200000001 /* TripMoment.swift */,
 				C5B200132EE0000200000001 /* WatchMessages.swift */,
@@ -926,6 +931,7 @@
 				C5B100072EE0000100000001 /* LiveAttributes.swift in Sources */,
 				C5B100082EE0000100000001 /* LiveServer.swift in Sources */,
 				C5B100982EE0000100000001 /* TripSharing.swift in Sources */,
+				C5B200422EE0000200000001 /* TripProgressBar.swift in Sources */,
 				C5B10E502EE0000100000001 /* AppSignature.swift in Sources */,
 				C5B10E522EE0000100000001 /* SharedTripSheet.swift in Sources */,
 				C5B100092EE0000100000001 /* LiveUpdates.swift in Sources */,
@@ -1040,6 +1046,8 @@
 				C5B200392EE0000200000001 /* StationView.swift in Sources */,
 				C5B2003A2EE0000200000001 /* TripView.swift in Sources */,
 				C5B2003B2EE0000200000001 /* TripStopsView.swift in Sources */,
+				C5B200432EE0000200000001 /* TripProgressBar.swift in Sources */,
+				C5B200402EE0000200000001 /* AppSignature.swift in Sources */,
 				C5B2003C2EE0000200000001 /* LiveParts.swift in Sources */,
 				C5B2003D2EE0000200000001 /* TripMoment.swift in Sources */,
 				C5B2003E2EE0000200000001 /* WatchMessages.swift in Sources */,

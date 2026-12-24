@@ -49,8 +49,6 @@ final class ActiveTrip: ObservableObject {
     var isMinimized: Bool {
         return self.plan != nil && !self.isShowing
     }
-    /// The last thing that changed, until someone has read it.
-    @Published var message: LiveNotice? = nil
     /// A way that gets there sooner than this one, such as when the train is late.
     @Published private(set) var better: LiveTripPlan? = nil
     /// How many minutes sooner that is.
@@ -81,7 +79,7 @@ final class ActiveTrip: ObservableObject {
     
     private var timer: Timer? = nil
     private var isRefreshing = false
-    private var isOpen = false
+    private(set) var isOpen = false
     private let locator = TripLocator()
     private var lastFetch = Date.distantPast
     private var lastSearch = Date.distantPast
@@ -222,7 +220,6 @@ final class ActiveTrip: ObservableObject {
         self.isEnding = false
         self.marks = []
         self.failedFixes = 0
-        self.message = nil
         self.better = nil
         self.backup = nil
         self.hasChosen = false
@@ -478,31 +475,12 @@ final class ActiveTrip: ObservableObject {
         TripLog.add("SAY \(notice.title) (\(self.isOpen ? "app open" : self.isAlerting ? "in the background" : "left to the server"))")
         WatchLink.shared.tell(notice)
         guard !self.isOpen else {
-            TripBuzz.vibrate()
-            withAnimation {
-                self.message = notice
-            }
-            if (notice.isNextStop) {
-                // What is under it says the same from now on
-                Task {
-                    try? await Task.sleep(nanoseconds: 10_000_000_000)
-                    if (self.message == notice) {
-                        withAnimation {
-                            self.message = nil
-                        }
-                    }
-                }
-            }
+            TripBuzz.notifyInApp(notice)
             return
         }
-        if (notice.isNextStop) {
-            self.message = nil
-            if (self.isAlerting) {
-                TripBuzz.notify(notice)
-                return
-            }
-        } else {
-            self.message = notice
+        if (notice.isNextStop && self.isAlerting) {
+            TripBuzz.notify(notice)
+            return
         }
         self.waitingNotice = (notice, LiveUpdates.shared.isTripServed ? .now + 12 : .now)
     }
@@ -541,9 +519,6 @@ final class ActiveTrip: ObservableObject {
             if let backup = self.backup, !plan.legs.contains(where: { $0.trip == backup.trip }) {
                 self.backup = nil
             }
-            if (notice != nil || plan.legs.map(\.trip) != old.legs.map(\.trip)) {
-                self.message = notice
-            }
         }
         self.waitingNotice = nil
         self.lastBetterSearch = .now
@@ -559,7 +534,7 @@ final class ActiveTrip: ObservableObject {
         }
         WatchLink.shared.update()
         if let notice = notice, self.isOpen {
-            TripBuzz.vibrate()
+            TripBuzz.notifyInApp(notice)
         } else if let notice = notice {
             // The server doesn't know about this
             self.alert(notice, status: status)
@@ -663,7 +638,12 @@ final class ActiveTrip: ObservableObject {
             if (isCertain && self.isStill(plan)) {
                 self.mark(.missed)
                 self.mark(.stuck)
-                self.message = LiveNotice(title: "There are no more trains", body: "Nothing else goes from \(leg.from.name) to \(plan.to.name) for now.")
+                let notice = LiveNotice(title: "There are no more trains", body: "Nothing else goes from \(leg.from.name) to \(plan.to.name) for now.")
+                if (self.isOpen) {
+                    TripBuzz.notifyInApp(notice)
+                } else {
+                    self.alert(notice, status: status)
+                }
             }
             return
         }
@@ -720,7 +700,9 @@ final class ActiveTrip: ObservableObject {
         }
         let leg = plan.legs[status.leg]
         var found: LiveTripPlan?
-        if (status.phase == .riding) {
+        if (problem == .missed), let missed = plan.missedAfterShuttle(from: status.leg, trains: self.trains, at: Self.now) {
+            found = await ArrivalDataManager.shared.replan(plan, afterShuttle: missed.leg, arrives: Date(timeIntervalSince1970: TimeInterval(missed.arrives)))
+        } else if (status.phase == .riding) {
             let next = self.visits(leg: status.leg).firstIndex(where: { !$0.hasLeft && !$0.isSkipped }).map({ leg.stops[max(1, $0)].station })
             found = await ArrivalDataManager.shared.replan(plan, from: status.leg, aboard: leg.trip, day: leg.day, next: next)
             if (leg.isBoarded == true) {

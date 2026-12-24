@@ -340,77 +340,6 @@ private struct TripBar: View {
     }
 }
 
-/// The whole trip by time: each train in its line's color, gray while waiting for the next one, and a dot for now.
-struct TripProgressBar: View {
-    struct Part {
-        /// Nothing while waiting.
-        let color: Color?
-        let starts: Double
-        let ends: Double
-        var length: Double {
-            return max(0, self.ends - self.starts)
-        }
-        /// Trains with the time in between them.
-        /// - Parameter start: when the wait for the first train starts, to have that too.
-        static func filling(_ trains: [Part], since start: Double? = nil) -> [Part] {
-            var parts: [Part] = []
-            for train in trains {
-                if let before = parts.last?.ends ?? start, before < train.starts {
-                    parts.append(.init(color: nil, starts: before, ends: train.starts))
-                }
-                parts.append(train)
-            }
-            return parts
-        }
-    }
-    let parts: [Part]
-    /// Leaves out the dot if there is none.
-    var now: Double? = nil
-    private let height: CGFloat = 8
-    private let dot: CGFloat = 16
-    private let spacing: CGFloat = 2
-    
-    var body: some View {
-        GeometryReader {space in
-            let widths = self.widths(in: space.size.width)
-            ZStack(alignment: .leading) {
-                HStack(spacing: self.spacing) {
-                    ForEach(self.parts.indices, id: \.self) {index in
-                        Rectangle().fill(self.parts[index].color ?? Color(white: 0.7)).frame(width: widths[index])
-                    }
-                }.frame(height: self.height).clipShape(Capsule()).padding(1.5).background(.white, in: Capsule()).padding(-1.5)
-                if let now = self.now {
-                    Circle().fill(.white).overlay {
-                        Circle().strokeBorder(Color("ArrivalBlue"), lineWidth: 3)
-                    }.frame(width: self.dot, height: self.dot).shadow(color: .black.opacity(0.3), radius: 2, y: 1).offset(x: min(max(self.position(now, in: widths) - self.dot / 2, 0), max(0, space.size.width - self.dot)))
-                }
-            }.frame(maxHeight: .infinity)
-        }.frame(height: self.dot).animation(.default, value: self.now).accessibilityElement(children: .ignore).accessibilityLabel("Trip progress").accessibilityValue("\(Int(self.progress * 100))%")
-    }
-    /// By how long each part takes. Short ones are still wide enough to see.
-    private func widths(in width: CGFloat) -> [CGFloat] {
-        let smallest: CGFloat = 4, total = self.parts.reduce(0) { $0 + $1.length }
-        let space = max(0, width - CGFloat(self.parts.count - 1) * self.spacing - CGFloat(self.parts.count) * smallest)
-        return self.parts.map({ smallest + (total > 0 ? space * $0.length / total : 0) })
-    }
-    private func position(_ now: Double, in widths: [CGFloat]) -> CGFloat {
-        var x: CGFloat = 0
-        for (part, width) in zip(self.parts, widths) {
-            if (now < part.ends) {
-                return x + (part.length > 0 ? width * max(0, now - part.starts) / part.length : 0)
-            }
-            x += width + self.spacing
-        }
-        return max(0, x - self.spacing)
-    }
-    private var progress: Double {
-        guard let now = self.now, let first = self.parts.first?.starts, let last = self.parts.last?.ends, last > first else {
-            return 0
-        }
-        return min(max((now - first) / (last - first), 0), 1)
-    }
-}
-
 /// What there is between two trains: how long, and where to go. Stands out when there's hardly any time, so that someone knows
 /// before they get off.
 struct TripChangeText: View {
@@ -1026,31 +955,6 @@ private struct TripTrainChooser: View {
             }
             Text(visit.hasLeft ? "left \(time)" : time).font(.subheadline).monospacedDigit().late(TimeInterval(visit.departs - run.leg.from.departs))
         }.opacity(visit.hasLeft ? 0.6 : 1).accessibilityElement(children: .combine)
-    }
-}
-
-/// Something that just changed about the trip. Pops up over whatever is on screen, except for the next stop on the trip's own
-/// screen, where its step says so.
-struct TripMessage: View {
-    @ObservedObject var trip = ActiveTrip.shared
-    var body: some View {
-        if let message = self.trip.message, !(message.isNextStop && self.trip.isShowing) {
-            Button(action: {
-                withAnimation {
-                    self.trip.message = nil
-                }
-            }) {
-                HStack(spacing: 12) {
-                    Image(systemName: message.isNextStop ? "bell.fill" : "info.circle.fill").font(.title2).foregroundColor(Color("ArrivalBlue")).accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(message.title).font(.headline)
-                        Text(message.body).font(.subheadline)
-                    }.multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                    Image(systemName: "xmark").font(.subheadline.bold()).opacity(0.5).accessibilityHidden(true)
-                }.foregroundColor(Color("TextColor")).padding(16).contentShape(ArrivalShape.floating).modifier(Glass(shape: ArrivalShape.floating, isInteractive: true))
-            }.buttonStyle(.plain).padding(.horizontal).accessibilityElement(children: .combine).accessibilityHint("Dismisses this").transition(.move(edge: .top).combined(with: .opacity))
-        }
     }
 }
 

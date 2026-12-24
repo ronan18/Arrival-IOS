@@ -28,15 +28,6 @@ struct TrainArrivalFullView: View {
         let before = self.tripStopTimes.filter({ $0.stopSequence <= time.stopSequence }).sorted(by: { $0.stopSequence > $1.stopSequence })
         return before.lazy.compactMap({ self.appState.realtime($0.id, on: self.serviceDay)?.arrival }).first ?? self.appState.realtime(self.selected?.id, on: self.serviceDay)?.departure
     }
-    /// Goes from a time, to the scheduled one next to it if it's late, to how many minutes are left.
-    private func switchTimes(isLate: Bool) {
-        if (self.timeDisplayMode == .etd && isLate && !self.showsScheduled) {
-            self.showsScheduled = true
-        } else {
-            self.showsScheduled = false
-            self.timeDisplayMode = self.timeDisplayMode == .etd ? .timeTill : .etd
-        }
-    }
     /// Whether it leaves soon enough to start a trip on it, and hasn't left yet. The same as for a trip's details.
     private var canStart: Bool {
         guard let start = self.selected, !self.starting else {
@@ -86,12 +77,14 @@ struct TrainArrivalFullView: View {
                                 HStack {
                                     Text(ArrivalDataManager.shared.stations.byStopID(time.stopId)?.shortName ?? "").font(.headline)
                                     Spacer()
-                                    HStack {
-                                       
-                                        TimeDisplayText(scheduled + (delay ?? 0), mode: self.timeDisplayMode).late(delay, scheduled: self.showsScheduled ? scheduled : nil)
-                                    }.contentShape(Rectangle()).onTapGesture(perform: {
+                                    // The time and how late it is each switch on their own
+                                    TimeDisplayText(scheduled + (delay ?? 0), mode: self.timeDisplayMode).tapTarget {
                                         withAnimation {
-                                            self.switchTimes(isLate: Lateness.minutes(delay) != nil)
+                                            self.timeDisplayMode = self.timeDisplayMode == .etd ? .timeTill : .etd
+                                        }
+                                    }.late(delay, scheduled: self.showsScheduled ? scheduled : nil, onTap: {
+                                        withAnimation {
+                                            self.showsScheduled.toggle()
                                         }
                                     })
                                 }.padding(.vertical, 5).padding(.horizontal).background(Color(uiColor: .systemBackground)).contentShape(Rectangle()).contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 12, style: .continuous)).contextMenu {

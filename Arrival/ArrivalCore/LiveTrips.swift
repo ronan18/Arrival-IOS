@@ -71,6 +71,11 @@ public extension ArrivalDataManager {
             var stops: [String: LiveTrain.Stop] = [:]
             for (index, stop) in leg.stops.enumerated() {
                 let id = leg.trip + stop.station + String(stop.sequence)
+                // What BART says about Pittsburg/Bay Point is for the train that goes on from there. The one from Antioch has the same
+                // trip, but can be late without it, so this goes by how late it is at the stop before. The server does the same
+                if (index > 0 && index == leg.stops.count - 1 && !TripPlan.connectorStations.contains(stop.station) && TripPlan.connectorStations.contains(leg.stops[index - 1].station)) {
+                    continue
+                }
                 if let delay = self.delay(of: id, on: day) {
                     // Where a train turns around, it arrives at the stop before this one. No other train has one at the same station
                     let arrival = self.delay(of: leg.trip + stop.station + String(stop.sequence - 1), on: day) ?? delay
@@ -79,7 +84,7 @@ public extension ArrivalDataManager {
                     stops[stop.station] = .init(isSkipped: true)
                 } else if (index == 0), let delay = self.expectedDelay(of: id, trip: leg.trip, on: day) {
                     // The stops after this one go by it, but the ones before aren't part of the trip
-                    stops[stop.station] = .init(arrives: stop.arrives + Int(delay.arrival), departs: stop.departs + Int(delay.departure), isLive: self.isRealtimeLive)
+                    stops[stop.station] = .init(arrives: stop.arrives, departs: stop.departs, late: Int(delay.departure), isLive: self.isRealtimeLive)
                 }
             }
             return LiveTrain(stops: stops, isCanceled: isCanceled, asOf: self.recentRealtime.map({ Int($0.day.timeIntervalSince1970) }))
@@ -115,16 +120,9 @@ public extension ArrivalDataManager {
         guard let first = all.firstIndex(where: { $0.id == start }), let last = all.firstIndex(where: { $0.id == end }), first < last, let train = await self.trip(tripId: trip) else {
             return nil
         }
-        var stops: [LiveTripPlan.Stop] = []
-        for stop in all[first...last] {
-            var arrives = Int(Date(bartTime: stop.arrivalTime, on: day).timeIntervalSince1970)
-            // The schedule has two stops where a train turns around at SFO, but someone on it only stops there once
-            if let before = stops.last, before.station == stop.stopId {
-                arrives = before.arrives
-                stops.removeLast()
-            }
-            stops.append(LiveTripPlan.Stop(station: stop.stopId, name: self.stations.byStopID(stop.stopId)?.shortName ?? stop.stopId, sequence: stop.stopSequence, arrives: arrives, departs: Int(Date(bartTime: stop.departureTime, on: day).timeIntervalSince1970), platform: LiveNames.platform(stop.platformId)))
-        }
+        let stops = TrainRules.mergingTurnArounds(all[first...last].map({stop in
+            LiveTripPlan.Stop(station: stop.stopId, name: self.stations.byStopID(stop.stopId)?.shortName ?? stop.stopId, sequence: stop.stopSequence, arrives: Int(Date(bartTime: stop.arrivalTime, on: day).timeIntervalSince1970), departs: Int(Date(bartTime: stop.departureTime, on: day).timeIntervalSince1970), platform: LiveNames.platform(stop.platformId))
+        }), station: { $0.station }, merge: { .init(station: $1.station, name: $1.name, sequence: $1.sequence, arrives: $0.arrives, departs: $1.departs, platform: $1.platform) })
         return .init(trip: trip, day: day.bartServiceDay, destination: train.destination, color: self.routeColor(id: train.routeId), isConnector: isConnector, stops: stops)
     }
     
@@ -135,6 +133,20 @@ public extension ArrivalDataManager {
             return nil
         }
         for case .tripPlan(let trip) in await self.tripPlans(from: from, to: to, time: TripTime(type: .now)).map(\.type) where trip.connections.first?.tripId != missed || missed == nil {
+            return await self.replacing(plan, from: index, with: trip)
+        }
+        return nil
+    }
+    /// The rest of a trip from Pittsburg/Bay Point, for when the train from Antioch gets there too late for train number `index`.
+    /// - Parameter arrives: when it gets there.
+    func replan(_ plan: LiveTripPlan, afterShuttle index: Int, arrives: Date) async -> LiveTripPlan? {
+        guard let from = self.stations.byStopID(plan.legs[index].from.station), let to = self.stations.byStopID(plan.to.station) else {
+            return nil
+        }
+        for case .tripPlan(let trip) in await self.tripPlans(from: from, to: to, time: TripTime(type: .leave, time: arrives)).map(\.type) {
+            guard let first = trip.connections.first, first.tripId != plan.legs[index].trip, first.expectedStartTime >= arrives else {
+                continue
+            }
             return await self.replacing(plan, from: index, with: trip)
         }
         return nil

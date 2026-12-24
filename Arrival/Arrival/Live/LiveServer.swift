@@ -9,7 +9,7 @@ import Foundation
 
 /// The server that updates Live Activities while the app isn't open. Everything else works without it: a Live Activity
 /// then keeps the times from when the app was last open.
-struct LiveServer {
+struct LiveServer: AppSignatureServer {
     /// Where Arrival-Recorder can be reached.
     private static let address = URL(string: "https://gtfs.arrival.city")
     
@@ -36,7 +36,7 @@ struct LiveServer {
     
     /// Asks for updates, and returns the id to change or stop them with.
     func start(_ request: LiveRequest) async throws -> String {
-        let data = try await self.send("live", method: "POST", body: request)
+        let data = try await self.send("live", method: "POST", needsTicket: true, body: request)
         return try JSONDecoder().decode(LiveRegistration.self, from: data).id
     }
     func change(_ id: String, token: String) async throws {
@@ -48,7 +48,7 @@ struct LiveServer {
     
     /// Makes a link to a trip.
     func share(_ request: ShareRequest) async throws -> ShareRegistration {
-        return try await AppSignature.send(request, to: self) {signed in
+        return try await AppSignature.send(try JSONEncoder().encode(request), to: self) {signed in
             try JSONDecoder().decode(ShareRegistration.self, from: try await self.send("live/share", method: "POST", body: signed))
         }
     }
@@ -59,6 +59,9 @@ struct LiveServer {
     /// Has the server check what Apple says about this copy of the app.
     func pass(for attestation: AppAttestation) async throws -> Data {
         return try JSONDecoder().decode(AppPass.self, from: try await self.send("live/attest", method: "POST", body: attestation)).pass
+    }
+    func ticket(for request: SignedShareRequest) async throws -> AppTicket {
+        return try JSONDecoder().decode(AppTicket.self, from: try await self.send("live/attest/ticket", method: "POST", body: request))
     }
     func changeShare(_ share: ShareRegistration, to request: ShareRequest) async throws {
         _ = try await self.send("live/share/\(share.id)", method: "PUT", key: share.key, body: request)
@@ -93,7 +96,7 @@ struct LiveServer {
         // At every other turn of the timer, so once a minute. Trains on December 22 and 23, 2026 were 0.1 seconds further off with
         // numbers from a minute before than with new ones, and it's half the requests
         self.nextLiveCorrections = .now + 50
-        let data = try? await server.send("live/corrections/now", query: [.init(name: "channel", value: Usage.channel.rawValue)], method: "GET", body: String?.none)
+        let data = try? await server.send("live/corrections/now", query: [.init(name: "channel", value: Usage.channel.rawValue)], method: "GET", needsTicket: true, body: String?.none)
         // A server that has none won't for a while
         if (data.map({ ArrivalDataManager.shared.setLiveCorrections($0) }) != true) {
             self.nextLiveCorrections = .now + 5 * 60
@@ -105,11 +108,23 @@ struct LiveServer {
             return
         }
         self.triedCorrection = .now
-        if let data = try? await server.send("live/corrections", query: [.init(name: "channel", value: Usage.channel.rawValue)], method: "GET", body: String?.none) {
+        if let data = try? await server.send("live/corrections", query: [.init(name: "channel", value: Usage.channel.rawValue)], method: "GET", needsTicket: true, body: String?.none) {
             ArrivalDataManager.shared.setCorrection(data)
         }
     }
     
+    /// - Parameter needsTicket: whether it is only for real copies of the app.
+    private func send(_ path: String, query: [URLQueryItem] = [], method: String, needsTicket: Bool, body: (some Encodable)?) async throws -> Data {
+        guard needsTicket, let ticket = await AppSignature.ticket(from: self) else {
+            return try await self.send(path, query: query, method: method, body: body)
+        }
+        do {
+            return try await self.send(path, query: query, method: method, key: ticket, body: body)
+        } catch let error as URLError where error.userInfo[Self.statusKey] as? Int == 401 {
+            await AppSignature.forget(ticket: ticket)
+            return try await self.send(path, query: query, method: method, key: await AppSignature.ticket(from: self), body: body)
+        }
+    }
     private func send(_ path: String, query: [URLQueryItem] = [], method: String, key: String? = nil, body: (some Encodable)?) async throws -> Data {
         let url = self.url.appendingPathComponent(path)
         var request = URLRequest(url: query.isEmpty ? url : url.appending(queryItems: query), timeoutInterval: 15)
@@ -129,5 +144,5 @@ struct LiveServer {
         return data
     }
     /// What the server answered, in the error for that.
-    static let statusKey = "status"
+    static let statusKey = AppSignature.statusKey
 }

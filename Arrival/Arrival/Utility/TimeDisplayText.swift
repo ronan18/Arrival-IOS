@@ -68,26 +68,39 @@ extension View {
     /// Puts how many minutes late it is after a time, such as "(+6)", and makes it red.
     /// - Parameter color: something else than red, where that can't be read.
     /// - Parameter scheduled: when it should have been, to show that crossed out instead of the minutes.
-    func late(_ delay: TimeInterval?, color: Color? = nil, scheduled: Date? = nil) -> some View {
-        self.modifier(LateTime(minutes: Lateness.minutes(delay), color: color ?? Lateness.color, scheduled: scheduled))
+    /// - Parameter onTap: for a tap on only the minutes or the scheduled time.
+    func late(_ delay: TimeInterval?, color: Color? = nil, scheduled: Date? = nil, onTap: (() -> Void)? = nil) -> some View {
+        self.modifier(LateTime(minutes: Lateness.minutes(delay), color: color ?? Lateness.color, scheduled: scheduled, onTap: onTap))
+    }
+    /// Makes small text easier to tap, without taking up more room.
+    func tapTarget(_ action: @escaping () -> Void) -> some View {
+        self.padding(.vertical, 8).contentShape(Rectangle()).onTapGesture(perform: action).accessibilityAddTraits(.isButton).padding(.vertical, -8)
     }
 }
 private struct LateTime: ViewModifier {
     let minutes: Int?
     let color: Color
     let scheduled: Date?
+    let onTap: (() -> Void)?
     func body(content: Content) -> some View {
         if let minutes = self.minutes {
             HStack(alignment: .lastTextBaseline, spacing: 3) {
                 content
-                if let scheduled = self.scheduled {
-                    Text(scheduled.bayShortTime).font(.caption).strikethrough().foregroundColor(.secondary).accessibilityLabel("\(minutes) min late, scheduled for \(scheduled.bayTime)")
+                if let onTap = self.onTap {
+                    self.lateness(minutes).tapTarget(onTap)
                 } else {
-                    Text("(+\(minutes))").font(.caption.bold()).accessibilityLabel("\(minutes) min late")
+                    self.lateness(minutes)
                 }
             }.foregroundColor(self.color).lineLimit(1).fixedSize()
         } else {
             content
+        }
+    }
+    @ViewBuilder private func lateness(_ minutes: Int) -> some View {
+        if let scheduled = self.scheduled {
+            Text(scheduled.bayShortTime).font(.caption).strikethrough().foregroundColor(.secondary).accessibilityLabel("\(minutes) min late, scheduled for \(scheduled.bayTime)")
+        } else {
+            Text("(+\(minutes))").font(.caption.bold()).accessibilityLabel("\(minutes) min late")
         }
     }
 }

@@ -11,7 +11,7 @@ import UIKit
 
 /// Gets someone's attention during a trip, for when a Live Activity can't.
 ///
-/// With the app open the phone vibrates. Otherwise the server has the Live Activity alert them, or the app does if that
+/// With the app open it shows a notification too, see `options`. Otherwise the server has the Live Activity alert them, or the app does if that
 /// didn't get through, because BART's tunnels often have no signal. And in case the app isn't running either, there is
 /// always a notification set on the phone itself for when their stop should be next. When the train is almost there is said the
 /// same way, but only set on the phone if the server doesn't know about the trip.
@@ -52,8 +52,23 @@ enum TripBuzz {
         }
         LiveUpdates.shared.setDelayAlerts(TripDelays.alerts)
     }
-    static func vibrate() {
-        AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
+    /// Says something while the app is open. Without notifications the phone only vibrates, and the trip's screen says the rest.
+    static func notifyInApp(_ notice: LiveNotice) {
+        guard self.isAllowed else {
+            AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
+            return
+        }
+        self.notify(notice)
+    }
+    /// How to show a notification that comes in while the app is on screen.
+    /// - Parameter isPush: whether it is from the server.
+    static func options(isPush: Bool) -> UNNotificationPresentationOptions {
+        guard ActiveTrip.shared.isOpen else {
+            // Something is over the app, such as Control Center. `hasNotification` has to find it then
+            return [.banner, .list, .sound]
+        }
+        // The app says the same things itself while it's open, and once is enough
+        return isPush ? [] : [.banner, .sound]
     }
     /// Whether the server's notification got here.
     static func hasNotification(like notice: LiveNotice, since date: Date) async -> Bool {
