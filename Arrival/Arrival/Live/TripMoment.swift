@@ -80,13 +80,17 @@ struct TripMoment {
     /// What to do, in the same words as in the app.
     var title: String {
         if (self.isLit) {
+            if (self.status.isRough) {
+                // Nobody should get off without looking
+                return self.status.isArriving == true ? "\(self.place) should be soon" : "Your stop is coming up"
+            }
             return self.status.isArriving == true ? "Arriving, get off here" : "Get off at the next stop"
         }
         return self.lead == "Change to" ? "Change to the \(self.place)" : "\(self.lead) \(self.place)"
     }
     /// What to do, without where.
     var lead: String {
-        return self.status.phase == .arrived ? "You're at" : self.isRiding ? (self.isLit && self.status.isArriving == true ? "Arriving at" : self.status.stopsLeft <= 1 ? "Next stop" : "Get off at") : self.status.phase == .changing ? "Change to" : "Take the"
+        return self.status.phase == .arrived ? "You're at" : self.isRiding ? (self.isLit && self.status.isArriving == true && !self.status.isRough ? "Arriving at" : self.status.stopsLeft <= 1 ? "Next stop" : "Get off at") : self.status.phase == .changing ? "Change to" : "Take the"
     }
     var place: String {
         if (self.status.phase == .arrived) {
@@ -117,7 +121,10 @@ struct TripMoment {
             return parts.joined(separator: ", ")
         case .riding:
             guard self.status.stopsLeft <= 1 else {
-                return "\(self.status.stopsLeft) stops, next is \(self.status.nextStop ?? "")"
+                return self.status.isRough ? "About \(self.status.stopsLeft) stops, this is an estimate" : "\(self.status.stopsLeft) stops, next is \(self.status.nextStop ?? "")"
+            }
+            guard !self.status.isRough else {
+                return "This is an estimate, watch for \(self.leg?.to ?? "your stop")"
             }
             // Where to go once they're off
             let next: [String?] = self.status.connection.map({ $0.isTight ? ["change quickly", $0.place] : ["then change", $0.place] }) ?? []

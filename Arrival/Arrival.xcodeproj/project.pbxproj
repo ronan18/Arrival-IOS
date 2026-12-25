@@ -77,6 +77,7 @@
 		C5B100182EE0000100000001 /* ArrivalWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = C5B100172EE0000100000001 /* ArrivalWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		C5B1001A2EE0000100000001 /* ArrivalLive in Frameworks */ = {isa = PBXBuildFile; productRef = C5B100192EE0000100000001 /* ArrivalLive */; };
 		C5B1001C2EE0000100000001 /* ArrivalLive in Frameworks */ = {isa = PBXBuildFile; productRef = C5B1001B2EE0000100000001 /* ArrivalLive */; };
+		C5B1F0022EE0000100000001 /* RideRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5B1F0012EE0000100000001 /* RideRecorder.swift */; };
 		C5B100422EE0000100000001 /* TripLocator.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5B100412EE0000100000001 /* TripLocator.swift */; };
 		C5B100442EE0000100000001 /* TripBuzz.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5B100432EE0000100000001 /* TripBuzz.swift */; };
 		C5B100462EE0000100000001 /* TripAnswer.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5B100452EE0000100000001 /* TripAnswer.swift */; };
@@ -375,6 +376,7 @@
 		C5B100112EE0000100000001 /* StationLiveActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StationLiveActivity.swift; sourceTree = "<group>"; };
 		C5B100162EE0000100000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		C5B100172EE0000100000001 /* ArrivalWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ArrivalWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		C5B1F0012EE0000100000001 /* RideRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RideRecorder.swift; sourceTree = "<group>"; };
 		C5B100412EE0000100000001 /* TripLocator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TripLocator.swift; sourceTree = "<group>"; };
 		C5B100432EE0000100000001 /* TripBuzz.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TripBuzz.swift; sourceTree = "<group>"; };
 		C5B100452EE0000100000001 /* TripAnswer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TripAnswer.swift; sourceTree = "<group>"; };
@@ -690,6 +692,7 @@
 				C5B10E532EE0000100000001 /* SharedTripSheet.swift */,
 				C5B100032EE0000100000001 /* LiveUpdates.swift */,
 				C5B100042EE0000100000001 /* ActiveTrip.swift */,
+				C5B1F0012EE0000100000001 /* RideRecorder.swift */,
 				C5B100412EE0000100000001 /* TripLocator.swift */,
 				C5B100432EE0000100000001 /* TripBuzz.swift */,
 				C5B100452EE0000100000001 /* TripAnswer.swift */,
@@ -1220,6 +1223,7 @@
 				C5B10E522EE0000100000001 /* SharedTripSheet.swift in Sources */,
 				C5B100092EE0000100000001 /* LiveUpdates.swift in Sources */,
 				C5B1000A2EE0000100000001 /* ActiveTrip.swift in Sources */,
+				C5B1F0022EE0000100000001 /* RideRecorder.swift in Sources */,
 				C5B100422EE0000100000001 /* TripLocator.swift in Sources */,
 				C5B100442EE0000100000001 /* TripBuzz.swift in Sources */,
 				C5B100462EE0000100000001 /* TripAnswer.swift in Sources */,
@@ -1586,6 +1590,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = Arrival;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.navigation";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Arrival uses your location to show the closest stations, how long it takes to get to them, which train you are on during a trip, and when it arrives. Where the train is gets shared anonymously to improve everyone's arrival times, unless you turn that off";
+				INFOPLIST_KEY_NSMotionUsageDescription = "When you record a ride, Arrival saves how your phone moves to test how well it follows trains underground. This stays on your phone";
 				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				INFOPLIST_KEY_NSSupportsLiveActivitiesFrequentUpdates = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;

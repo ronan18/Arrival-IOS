@@ -69,11 +69,6 @@ struct ArrivalCommands: Commands {
                     await self.service.refresh()
                 }
             }.keyboardShortcut("r").disabled(self.service.isRefreshing)
-            Picker("Direction", selection: .init(get: { self.board?.direction }, set: { self.board?.setDirection($0) })) {
-                Text("Northbound").tag(TrainDirection?.some(.north))
-                Text("Southbound").tag(TrainDirection?.some(.south))
-                Text("All").tag(TrainDirection?.none)
-            }.disabled(self.board == nil || self.board?.state.to != nil)
             Toggle("Show Clock Times", isOn: self.$showsClock).keyboardShortcut("k", modifiers: [.command, .shift])
             Divider()
             Button(self.board?.showsInspector == true ? "Hide Inspector" : "Show Inspector") {

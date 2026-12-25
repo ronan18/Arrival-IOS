@@ -8,11 +8,14 @@ import ArrivalGTFS
 import SwiftUI
 
 struct BoardWindow: View {
-    /// The most the cards and the bar above them take, so that a card's ends stay close enough to read as one line.
+    /// The most a column of cards takes, so that a card's ends stay close enough to read as one line.
     static let contentWidth: CGFloat = 540
     
     @Binding var saved: BoardState
     @State private var board: BoardModel
+    @State private var width: CGFloat = 0
+    /// Hidden at first, because the stations can be chosen at the top too.
+    @AppStorage("showsSidebar") private var showsSidebar = false
     @Environment(TransitService.self) private var service
     @Environment(\.openWindow) private var openWindow
     @Environment(\.appearsActive) private var isActive
@@ -27,25 +30,33 @@ struct BoardWindow: View {
         }
         return self.board.to.map({ "\(from.shortName) to \($0.shortName)" }) ?? from.shortName
     }
-    private var subtitle: String {
+    /// Where the times come from when they aren't live, and whose they are far from BART.
+    private var status: String? {
         let zone = TimeZone.current.secondsFromGMT() == TimeZone.bayArea.secondsFromGMT() ? nil : "Pacific Time"
-        let status = self.service.note ?? (self.service.source == .live ? "Live" : nil)
-        return [status, zone].compactMap({ $0 }).joined(separator: " · ")
+        let status = [self.service.note, zone].compactMap({ $0 })
+        return status.isEmpty ? nil : status.joined(separator: " · ")
+    }
+    /// What is left in the toolbar between the buttons on both sides, which aren't above the trains when a side of the window is open.
+    private var barWidth: CGFloat {
+        return self.width - (self.showsSidebar ? 20 : 145) - (self.board.showsInspector ? 20 : 140)
     }
     
     var body: some View {
         @Bindable var board = self.board
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: .init(get: { self.showsSidebar ? .all : .detailOnly }, set: { self.showsSidebar = $0 != .detailOnly })) {
             Sidebar(board: self.board).navigationSplitViewColumnWidth(min: 190, ideal: 230, max: 340)
         } detail: {
             VStack(spacing: 0) {
-                DestinationBar(board: self.board)
-                if (self.board.state.from != nil && self.board.state.to == nil) {
-                    // Not in the toolbar, where it pushes everything else into the overflow menu
-                    self.directions
+                if let status = self.status {
+                    Text(status).font(.callout).foregroundStyle(.secondary).lineLimit(1).padding(.top, 8).frame(maxWidth: .infinity)
                 }
                 ArrivalList(board: self.board)
-            }.frame(minWidth: 400, minHeight: 300).inspector(isPresented: $board.showsInspector) {
+            }.background(Color("BoardBackground")).contentShape(Rectangle()).onTapGesture {
+                // Beside the cards. The lists handle clicks on them.
+                self.board.selection = nil
+            }.frame(minWidth: 620, minHeight: 300).onGeometryChange(for: CGFloat.self, of: { $0.size.width }) {width in
+                self.width = width
+            }.inspector(isPresented: $board.showsInspector) {
                 Group {
                     if let arrival = self.board.selected {
                         DetailView(arrival: arrival)
@@ -53,9 +64,9 @@ struct BoardWindow: View {
                         ContentUnavailableView("No Selection", systemImage: "tram", description: Text("Select a train to see its stops."))
                     }
                 }.inspectorColumnWidth(min: 230, ideal: 280, max: 400)
-            }.navigationTitle(self.title).navigationSubtitle(self.subtitle).toolbar(id: "board") {
+            }.navigationTitle(self.title).toolbar(id: "platforms") {
                 self.toolbar
-            }
+            }.toolbar(removing: .title)
         }.focusedSceneValue(\.board, self.board).background(TabJoiner()).onChange(of: self.board.state) {_, state in
             self.saved = state
         }.onChange(of: self.saved) {_, state in
@@ -65,6 +76,11 @@ struct BoardWindow: View {
             if (isActive) {
                 self.service.front = self.board
                 self.service.answerRequest(on: self.board)
+            }
+        }.onChange(of: self.board.isSearching) {_, isSearching in
+            // The search field is in the sidebar
+            if (isSearching) {
+                self.showsSidebar = true
             }
         }.onChange(of: self.service.request) {
             self.service.answerRequest(on: self.board)
@@ -86,14 +102,10 @@ struct BoardWindow: View {
         }
     }
     
-    private var directions: some View {
-        Picker("Direction", selection: .init(get: { self.board.direction }, set: { self.board.setDirection($0) })) {
-            Text("Northbound").tag(TrainDirection?.some(.north))
-            Text("Southbound").tag(TrainDirection?.some(.south))
-            Text("All").tag(TrainDirection?.none)
-        }.pickerStyle(.segmented).labelsHidden().fixedSize().help("Show trains in one direction").padding(.top, 10).padding(.bottom, 4).frame(maxWidth: .infinity).background(Color("BoardBackground"))
-    }
     @ToolbarContentBuilder private var toolbar: some CustomizableToolbarContent {
+        ToolbarItem(id: "trip", placement: .principal) {
+            DestinationBar(board: self.board, width: self.barWidth)
+        }.customizationBehavior(.disabled)
         ToolbarItem(id: "refresh") {
             Button {
                 Task {
@@ -102,7 +114,7 @@ struct BoardWindow: View {
             } label: {
                 Label("Refresh", systemImage: "arrow.clockwise")
             }.disabled(self.service.isRefreshing).help("Get BART's latest predictions")
-        }
+        }.defaultCustomization(.hidden)
         ToolbarItem(id: "alerts") {
             let count = self.service.alerts?.count ?? 0
             Button {

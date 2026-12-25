@@ -14,7 +14,6 @@ struct BoardState: Codable, Hashable {
     var id = UUID()
     var from: String? = nil
     var to: String? = nil
-    var direction: String? = nil
 }
 
 /// Where a window's trains and trips come from. Tests have their own.
@@ -68,22 +67,47 @@ final class BoardModel {
     var to: Stop? {
         return self.service.station(self.state.to)
     }
-    var direction: TrainDirection? {
-        return self.state.direction.flatMap(TrainDirection.init(rawValue:))
-    }
     var favorite: Favorite? {
         return self.state.from.map({ Favorite(from: $0, to: self.state.to) })
     }
     /// The trains or trips to show, soonest first, without ones that have left.
     var shown: [Arrival] {
         let realtime = self.service.realtime, now = self.service.now
-        let direction = self.state.to == nil ? self.direction : nil
-        return (self.arrivals ?? []).filter({arrival in
-            guard let direction = direction, case .train(let train) = arrival.type else {
-                return true
+        return (self.arrivals ?? []).map({ ($0, $0.departure(with: realtime)) }).filter({ $0.1 > now - 30 }).sorted(by: { $0.1 < $1.1 }).map({ $0.0 })
+    }
+    /// Trains side by side by direction, like the two sides of a platform. Trips are all in one column.
+    struct Column: Identifiable {
+        /// Nil for trips, and for trains BART gives no direction for.
+        let direction: TrainDirection?
+        let arrivals: [Arrival]
+        var id: String {
+            return self.direction?.rawValue ?? "all"
+        }
+        var title: String? {
+            switch self.direction {
+            case .north:
+                return "Northbound"
+            case .south:
+                return "Southbound"
+            case nil:
+                return nil
             }
-            return train.trainDirection == direction
-        }).map({ ($0, $0.departure(with: realtime)) }).filter({ $0.1 > now - 30 }).sorted(by: { $0.1 < $1.1 }).map({ $0.0 })
+        }
+    }
+    /// Only ones with something in them, so that the last stop of a line has one column.
+    var columns: [Column] {
+        let shown = self.shown
+        guard self.state.to == nil else {
+            return shown.isEmpty ? [] : [Column(direction: nil, arrivals: shown)]
+        }
+        return [TrainDirection.north, .south, nil].map({direction in
+            Column(direction: direction, arrivals: shown.filter({arrival in
+                guard case .train(let train) = arrival.type else {
+                    return direction == nil
+                }
+                return train.trainDirection == direction
+            }))
+        }).filter({ !$0.arrivals.isEmpty })
     }
     var selected: Arrival? {
         return self.selection.flatMap({id in self.shown.first(where: { $0.id == id }) })
@@ -99,7 +123,6 @@ final class BoardModel {
         self.state.from = from
         // A trip needs two stations
         self.state.to = to == from ? nil : to
-        self.state.direction = nil
         if (self.state.to == nil) {
             self.time = TripTime(type: .now)
         }
@@ -145,9 +168,6 @@ final class BoardModel {
         }
         self.time = time
         self.startOver()
-    }
-    func setDirection(_ direction: TrainDirection?) {
-        self.state.direction = direction?.rawValue
     }
     private func startOver() {
         self.arrivals = nil

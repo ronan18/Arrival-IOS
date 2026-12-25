@@ -9,8 +9,8 @@ import Foundation
 /// Tells Arrival's server how the train someone is on moves, to improve when trains arrive for everyone.
 ///
 /// On unless someone turns it off or doesn't let trips use their location, and only while the server wants it for this kind of build. What is
-/// sent is where the train was between two stations. Where someone was before and after it isn't, and nothing says who sent it, or that two
-/// stretches came from the same phone. Up to two stretches at each end are left out, because often there is only one phone on a train, and then the
+/// sent is where the train was between two stations. Where someone was before and after it isn't, and nothing says who sent it. What is kept
+/// doesn't say that two stretches came from the same phone either. Up to two stretches at each end are left out, because often there is only one phone on a train, and then the
 /// first and last would say where someone got on and off. See `RideCover`, `RideStretch`, `RideReport` and `RideScore`.
 ///
 /// There often is no signal underground, so everything here can fail at any time. Nothing ever waits for it.
@@ -144,6 +144,7 @@ final class RideSharing: ObservableObject {
         }
         self.follower = nil
         self.stretch = nil
+        self.pass = nil
     }
     /// Call when the setting changes.
     func settingChanged() {
@@ -152,6 +153,7 @@ final class RideSharing: ObservableObject {
         }
         self.follower = nil
         self.stretch = nil
+        self.pass = nil
         if (!self.waiting.isEmpty) {
             self.waiting = []
             self.save()
@@ -211,6 +213,26 @@ final class RideSharing: ObservableObject {
             UserDefaults.standard.set(self.stretch.flatMap({ try? JSONEncoder().encode($0) }), forKey: Self.stretchKey)
         }
     }
+    /// Shows the server that this is one phone, to not count it twice. It's only for this train: the next one gets another, and nothing says that they're from the same phone.
+    private var pass: (train: String, pass: String)? = nil
+    private var isGettingPass = false
+    private var nextPass = Date.distantPast
+    /// Reports go without one until it's there.
+    private func getPass(for report: RideReport, from server: LiveServer) {
+        let train = "\(report.trip) \(report.day)"
+        guard self.pass?.train != train, !self.isGettingPass, self.nextPass.timeIntervalSinceNow < 0 else {
+            return
+        }
+        self.isGettingPass = true
+        Task {
+            if let pass = try? await server.trainPass(trip: report.trip, day: report.day) {
+                self.pass = (train, pass)
+            } else {
+                self.nextPass = .now + 60
+            }
+            self.isGettingPass = false
+        }
+    }
     private var lastReport = Date.distantPast
     private var isReporting = false
     /// Tells the server where the train is, if that is known. Call when the phone's radio is on anyway. What doesn't get through is of no use
@@ -225,9 +247,11 @@ final class RideSharing: ObservableObject {
         if (self.stretch?.key != key) {
             self.stretch = Stretch(key: key, id: found.id)
         }
-        guard let id = self.stretch?.id, let report = estimator.report(id: id, at: now) else {
+        guard let id = self.stretch?.id, var report = estimator.report(id: id, at: now) else {
             return
         }
+        self.getPass(for: report, from: server)
+        report.pass = self.pass.flatMap({ $0.train == "\(report.trip) \(report.day)" ? $0.pass : nil })
         self.lastReport = .now
         self.isReporting = true
         Task {

@@ -76,6 +76,13 @@ struct SettingsScreen: View {
                         }).disabled(!self.followTripLocation)
                     }
                 }
+                #if DEBUG
+                Section(footer: Text("Only in builds from Xcode.").foregroundColor(.gray)) {
+                    NavigationLink(destination: RideRecorderScreen()) {
+                        Text("Record Rides")
+                    }
+                }
+                #endif
                 Section(header: Text("System Configuration")) {
                     SettingsRow("Version", self.version)
                 }

@@ -63,6 +63,12 @@ struct LiveServer: AppSignatureServer {
     func ticket(for request: SignedShareRequest) async throws -> AppTicket {
         return try JSONDecoder().decode(AppTicket.self, from: try await self.send("live/attest/ticket", method: "POST", body: request))
     }
+    /// Something that shows that reports about a train are from one phone. See `TrainPass`.
+    func trainPass(trip: String, day: String) async throws -> String {
+        return try await AppSignature.send(TrainPass.request(trip: trip, day: day), to: self) {signed in
+            try JSONDecoder().decode(TrainPass.self, from: try await self.send("live/attest/train", method: "POST", body: signed)).pass
+        }
+    }
     func changeShare(_ share: ShareRegistration, to request: ShareRequest) async throws {
         _ = try await self.send("live/share/\(share.id)", method: "PUT", key: share.key, body: request)
     }

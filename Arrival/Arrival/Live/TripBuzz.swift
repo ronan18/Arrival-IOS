@@ -72,7 +72,7 @@ enum TripBuzz {
     }
     /// Whether the server's notification got here.
     static func hasNotification(like notice: LiveNotice, since date: Date) async -> Bool {
-        return await self.center.deliveredNotifications().contains(where: { $0.request.identifier == self.id(notice) && $0.date >= date && (!notice.isNextStop || $0.request.content.title == notice.title) })
+        return await self.center.deliveredNotifications().contains(where: { $0.request.identifier == self.id(notice) && $0.date >= date && (!notice.isNextStop || $0.request.content.title == notice.title || [$0.request.content.title, notice.title].contains(LiveNotice.comingUp)) })
     }
     /// The server gives its notifications the same names.
     private static func id(_ notice: LiveNotice) -> String {
@@ -100,9 +100,9 @@ enum TripBuzz {
             let connection = plan.connection(after: index, trains: trains, at: now)
             // It is next once the train leaves the stop before it
             let leaves = visits[visits.count - 2].departs, arriving = LiveTripPlan.arriving(visits)
-            // Once the stop is next, that has been said already
-            self.set(self.id(index), plan.nextStopNotice(leg: index, connection: connection), due: isRiding && status.stopsLeft <= 1 ? nil : isFollowing ? max(leaves + 40, now + 40) : leaves + 15, now: now)
-            self.set(self.arrivingID(index), plan.arrivingNotice(leg: index, connection: connection), due: (isRiding && status.isArriving == true) || (isServed && !isFollowing) ? nil : isFollowing ? max(arriving + 20, now + 40) : arriving, now: now)
+            // These are by what is known now, so they're only an estimate by the time they come. Once the stop is next, that has been said already
+            self.set(self.id(index), plan.nextStopNotice(leg: index, connection: connection, isRough: true), due: isRiding && status.stopsLeft <= 1 ? nil : isFollowing ? max(leaves + 40, now + 40) : leaves + 15, now: now)
+            self.set(self.arrivingID(index), plan.arrivingNotice(leg: index, connection: connection, isRough: true), due: (isRiding && status.isArriving == true) || (isServed && !isFollowing) ? nil : isFollowing ? max(arriving + 20, now + 40) : arriving, now: now)
         }
     }
     /// - Parameter due: nil to not have this one.

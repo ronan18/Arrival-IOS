@@ -86,6 +86,9 @@ struct TripScreen: View {
                     TripLaterStep(leg: leg, visits: visits, backup: connection?.isTight == true && self.trip.backup?.trip == leg.trip ? self.trip.backup : nil)
                 }
             }
+            #if DEBUG
+            RideRecordButton()
+            #endif
         }
     }
     /// Where to scroll to for the step to do now.
@@ -602,6 +605,9 @@ private struct TripCurrentStep: View {
                                 Text(detail).font(.headline).fixedSize(horizontal: false, vertical: true)
                             }
                         }
+                        if let heard = self.status.heard {
+                            Text("No news about your train since \(Date(timeIntervalSince1970: TimeInterval(heard)).bayTime). This is an estimate, so pay attention to your surroundings.").font(.subheadline).fixedSize(horizontal: false, vertical: true)
+                        }
                         if let backup = self.trip.backup, !self.isRiding, backup.trip == self.leg.trip {
                             Text(backup.text(at: context.date)).font(.subheadline).foregroundColor(.secondary)
                         }
@@ -614,7 +620,10 @@ private struct TripCurrentStep: View {
                     Label(self.isRiding ? "I'm on a different train" : "take a different train", systemImage: "arrow.left.arrow.right").font(.subheadline.bold()).foregroundColor(self.isNextStop ? self.textColor : .accentColor).frame(minHeight: 44).contentShape(Rectangle())
                 }.buttonStyle(.plain)
                 Spacer()
-                LiveLabel(isPredicted: TripWords.isPredicted(self.visits))
+                // Old predictions are neither, and it says so above
+                if (!self.status.isRough) {
+                    LiveLabel(isPredicted: TripWords.isPredicted(self.visits))
+                }
             }
             Rectangle().fill(self.textColor.opacity(0.15)).frame(height: 1).padding(.bottom, 10)
             self.stops
@@ -671,7 +680,7 @@ private struct TripCurrentStep: View {
     }
     private func detail(at now: Int) -> String {
         guard !self.isRiding else {
-            return self.status.isArriving == true ? "arriving now" : TripWords.until(self.status.target, at: now)
+            return TripWords.riding(self.status, at: now)
         }
         var parts: [String] = []
         if let place = self.status.connection?.place ?? self.status.platform.map({ "platform \($0)" }) {
@@ -816,6 +825,14 @@ enum TripWords {
     static func until(_ time: Int, at now: Int) -> String {
         let minutes = (time - now) / 60
         return minutes < 1 ? "now" : "in \(minutes) min"
+    }
+    /// The same while riding. When nothing was heard about the train for a while, it's between two times.
+    static func riding(_ status: LiveTripStatus, at now: Int) -> String {
+        if let around = status.around(at: now) {
+            let first = max(0, (around.lowerBound - now) / 60), last = max(first + 1, Int((Double(around.upperBound - now) / 60).rounded(.up)))
+            return last <= 1 ? "should be about now" : first == 0 ? "in less than \(last) min" : "in about \(first) to \(last) min"
+        }
+        return status.isArriving == true ? "arriving now" : self.until(status.target, at: now)
     }
     /// For example "12 min, 3 stops"
     static func ride(_ visits: [LiveTripPlan.Visit]) -> String {
@@ -1039,7 +1056,7 @@ struct ActiveTripCard: View {
         case .waiting, .changing:
             return "Trip to \(plan.to.name)"
         case .riding:
-            return status.isArriving == true ? "arriving now" : TripWords.until(status.target, at: now)
+            return TripWords.riding(status, at: now)
         case .arrived:
             return "Your trip is over"
         }

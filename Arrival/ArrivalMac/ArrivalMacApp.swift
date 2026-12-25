@@ -37,7 +37,7 @@ struct ArrivalMacApp: App {
             BoardWindow(saved: state).environment(self.service).environment(self.favorites).environment(self.reminders)
         } defaultValue: {
             BoardState()
-        }.defaultSize(width: 860, height: 640).commands {
+        }.defaultSize(width: 960, height: 660).commands {
             ArrivalCommands(service: self.service, favorites: self.favorites, reminders: self.reminders)
         }
         WindowGroup("Details", id: WindowID.detail, for: String.self) {id in

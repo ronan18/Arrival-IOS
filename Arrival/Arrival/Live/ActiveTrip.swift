@@ -140,6 +140,10 @@ final class ActiveTrip: ObservableObject {
                 return
             }
             RideSharing.shared.add(spots, on: plan.legs[status.leg])
+            #if DEBUG
+            RideRecorder.shared.follow(plan.legs[status.leg])
+            RideRecorder.shared.add(spots)
+            #endif
             self.locate(spots, on: plan.legs[status.leg])
         }
         guard let data = UserDefaults.standard.data(forKey: Self.key), let saved = try? JSONDecoder().decode(Saved.self, from: data) else {
@@ -436,7 +440,14 @@ final class ActiveTrip: ObservableObject {
         // Right after the app opens, what was saved is better than what there is so far
         let latest = ArrivalDataManager.shared.isLoadingTrains ? self.trains : ArrivalDataManager.shared.liveTrains(for: plan)
         let trains = latest == self.trains ? latest : plan.updating(self.trains, with: latest)
+        #if DEBUG
+        RideRecorder.shared.follow(plan.legs[old.leg])
+        RideRecorder.shared.add(ArrivalDataManager.shared.isLoadingTrains || !latest.indices.contains(old.leg) ? nil : ArrivalDataManager.shared.withoutRides(latest[old.leg], on: plan.legs[old.leg]))
+        #endif
         let shown = self.locate(trains, plan: plan, status: old)
+        #if DEBUG
+        RideRecorder.shared.update(self.estimator)
+        #endif
         let status = plan.status(trains: shown, at: Self.now)
         let remembered = plan.remembering(trains, shown: shown, at: Self.now)
         if (remembered != self.trains) {

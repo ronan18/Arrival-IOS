@@ -7,52 +7,80 @@ import ArrivalCore
 import ArrivalGTFS
 import SwiftUI
 
-/// Where from, when and where to, like in the iPhone app.
+/// Where from, where to and when, in the middle of the toolbar.
 struct DestinationBar: View {
     @Bindable var board: BoardModel
+    /// The most this takes, because a toolbar moves what doesn't fit into a menu.
+    let width: CGFloat
     @Environment(TransitService.self) private var service
     
-    private var timeCaption: String {
-        let action = self.board.time.type == .arrive ? "Arrive" : "Leave"
-        guard self.board.time.type != .now, !self.board.time.time.isTodayInBayArea else {
-            return action
+    /// Without arrows and with a shorter time, to leave more for the names.
+    private var isCompact: Bool {
+        return self.width < 480
+    }
+    /// The most a station's name takes.
+    private var nameWidth: CGFloat {
+        let time = (self.time(isShort: self.isCompact) as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: NSFont.systemFontSize)]).width
+        return min(max((self.width - (self.isCompact ? 125 : 170) - time) / 2, 50), 210)
+    }
+    private func time(isShort: Bool) -> String {
+        let time = self.board.time
+        guard time.type != .now else {
+            return isShort ? "Now" : "Leave now"
         }
-        return "\(action) \(self.board.time.time.bayShortDay)"
+        return [isShort ? nil : time.type == .arrive ? "Arrive" : "Leave", time.time.isTodayInBayArea ? nil : time.time.bayShortDay, time.time.formatted(.bay)].compactMap({ $0 }).joined(separator: " ")
     }
     var body: some View {
-        HStack {
-            self.part("From", value: self.board.from?.shortName ?? "Choose", alignment: .leading, isOpen: self.$board.isChoosingFrom).help("Choose the station to leave from").popover(isPresented: self.$board.isChoosingFrom, arrowEdge: .bottom) {
+        HStack(spacing: 2) {
+            self.part(self.board.from?.shortName ?? "Choose Station", label: "From", isSet: true, maxWidth: self.nameWidth, isOpen: self.$board.isChoosingFrom).help("Choose the station to leave from").popover(isPresented: self.$board.isChoosingFrom, arrowEdge: .bottom) {
                 StationPicker(stations: StationOrder.origins(self.service.stationsByName, near: self.service.nearby.isEmpty ? nil : self.service.location)) {station in
                     self.board.isChoosingFrom = false
                     self.board.setFrom(station.stopId)
                 }
-            }.frame(maxWidth: .infinity, alignment: .leading)
-            self.part(self.timeCaption, value: self.board.time.type == .now ? "Now" : self.board.time.time.formatted(.bay), alignment: .center, isOpen: self.$board.isChoosingTime).disabled(self.board.state.to == nil).help(self.board.state.to == nil ? "Choose a destination first to plan for another time" : "Choose when to leave or arrive").popover(isPresented: self.$board.isChoosingTime, arrowEdge: .bottom) {
+            }
+            Button {
+                self.board.swap()
+            } label: {
+                Image(systemName: self.board.canSwap ? "arrow.left.arrow.right" : "arrow.right").font(.callout).frame(width: 22, height: 28).contentShape(Rectangle())
+            }.buttonStyle(.plain).disabled(!self.board.canSwap).help("Swap the two stations").accessibilityLabel("Swap Stations")
+            self.part(self.board.to?.shortName ?? "Where to?", label: "To", isSet: self.board.to != nil, maxWidth: self.nameWidth, isOpen: self.$board.isChoosingTo).disabled(self.board.from == nil).help("Choose where to go").popover(isPresented: self.$board.isChoosingTo, arrowEdge: .bottom) {
+                DestinationPicker(board: self.board)
+            }
+            if (self.board.state.to != nil) {
+                Button {
+                    self.board.setTo(nil)
+                } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary).frame(width: 22, height: 28).contentShape(Rectangle())
+                }.buttonStyle(.plain).help("Remove the destination").accessibilityLabel("Remove Destination")
+            }
+            Divider().frame(height: 18)
+            self.part(self.time(isShort: self.isCompact), label: "Time", isSet: false, maxWidth: .infinity, isOpen: self.$board.isChoosingTime).disabled(self.board.state.to == nil).help(self.board.state.to == nil ? "Choose a destination first to plan for another time" : "\(self.time(isShort: false)). Choose when to leave or arrive").popover(isPresented: self.$board.isChoosingTime, arrowEdge: .bottom) {
                 TimePicker(board: self.board)
             }
-            HStack(spacing: 10) {
-                if (self.board.state.to != nil) {
-                    Button {
-                        self.board.setTo(nil)
-                    } label: {
-                        Image(systemName: "xmark.circle.fill").foregroundStyle(Color("LightText"))
-                    }.buttonStyle(.plain).opacity(0.7).help("Remove the destination").accessibilityLabel("Remove Destination")
-                }
-                self.part("To", value: self.board.to?.shortName ?? "None", alignment: .trailing, isOpen: self.$board.isChoosingTo).disabled(self.board.from == nil).help("Choose where to go").popover(isPresented: self.$board.isChoosingTo, arrowEdge: .bottom) {
-                    DestinationPicker(board: self.board)
-                }
-            }.frame(maxWidth: .infinity, alignment: .trailing)
-        }.frame(maxWidth: BoardWindow.contentWidth).padding(.horizontal, 20).padding(.vertical, 9).frame(maxWidth: .infinity).background(Color("DestinationBar"), ignoresSafeAreaEdges: [])
+        }.padding(.horizontal, 6)
     }
-    private func part(_ caption: String, value: String, alignment: HorizontalAlignment, isOpen: Binding<Bool>) -> some View {
+    private func part(_ value: String, label: String, isSet: Bool, maxWidth: CGFloat, isOpen: Binding<Bool>) -> some View {
         Button {
             isOpen.wrappedValue = true
         } label: {
-            VStack(alignment: alignment, spacing: 1) {
-                Text(caption).font(.caption)
-                Text(value).font(.headline).lineLimit(1)
-            }.foregroundStyle(Color("LightText")).contentShape(Rectangle()) // Not on the whole bar, or its popovers get it too
-        }.buttonStyle(.plain).accessibilityLabel("\(caption), \(value)")
+            HStack(spacing: 5) {
+                CappedText(value: value, width: maxWidth).fontWeight(isSet ? .semibold : .regular)
+                if (!self.isCompact) {
+                    Image(systemName: "chevron.down").font(.caption2.bold()).foregroundStyle(.secondary)
+                }
+            }.padding(.horizontal, 7).frame(height: 28).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel("\(label), \(value)")
+    }
+}
+/// As wide as its text, up to a limit. A toolbar gives everything its ideal size, so a maximum width alone would always be taken up.
+private struct CappedText: View {
+    let value: String
+    let width: CGFloat
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            Text(self.value).fixedSize()
+            Text(self.value).lineLimit(1).truncationMode(.tail)
+        }.frame(maxWidth: self.width).fixedSize(horizontal: true, vertical: false)
     }
 }
 
@@ -94,7 +122,7 @@ struct StationPicker: View {
     }
     var body: some View {
         VStack(spacing: 0) {
-            TextField("Search Stations", text: self.$search).textFieldStyle(.roundedBorder).focused(self.$isFocused).padding(10).onKeyPress(.downArrow) {
+            TextField("Search Stations", text: self.$search).textFieldStyle(.roundedBorder).controlSize(.extraLarge).focused(self.$isFocused).padding(14).onKeyPress(.downArrow) {
                 self.move(1)
             }.onKeyPress(.upArrow) {
                 self.move(-1)
@@ -111,17 +139,17 @@ struct StationPicker: View {
                     }
                 })) {station in
                     HStack {
-                        Text(station.shortName)
+                        Text(station.shortName).font(.title3).lineLimit(1)
                         Spacer()
                         ForEach(ArrivalDataManager.shared.lines(stopId: station.stopId)) {route in
-                            Circle().fill(Color(bartColor: route.routeColor)).frame(width: 8, height: 8).accessibilityHidden(true)
+                            Circle().fill(Color(bartColor: route.routeColor)).frame(width: 11, height: 11).accessibilityHidden(true)
                         }
-                    }.tag(station.stopId)
+                    }.padding(.vertical, 6).tag(station.stopId)
                 }.listStyle(.inset).onChange(of: self.highlighted) {_, id in
                     scroll.scrollTo(id)
                 }
             }
-        }.frame(width: 280, height: 340).onAppear {
+        }.frame(width: 400, height: 520).onAppear {
             self.isFocused = true
         }.onChange(of: self.search) {
             self.highlighted = self.results.first?.stopId

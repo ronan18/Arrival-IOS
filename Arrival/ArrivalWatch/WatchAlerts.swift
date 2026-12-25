@@ -46,8 +46,8 @@ final class WatchAlerts: NSObject, UNUserNotificationCenterDelegate {
             let visits = trip.plan.visits(leg: index, train: trip.trains.indices.contains(index) ? trip.trains[index] : nil, at: now)
             let connection = trip.plan.connection(after: index, trains: trip.trains, at: now)
             // It is next once the train leaves the stop before it
-            self.set(Self.ids(index).next, trip.plan.nextStopNotice(leg: index, connection: connection), due: visits[visits.count - 2].departs + 15, now: now)
-            self.set(Self.ids(index).arriving, trip.plan.arrivingNotice(leg: index, connection: connection), due: LiveTripPlan.arriving(visits), now: now)
+            self.set(Self.ids(index).next, trip.plan.nextStopNotice(leg: index, connection: connection, isRough: true), due: visits[visits.count - 2].departs + 15, now: now)
+            self.set(Self.ids(index).arriving, trip.plan.arrivingNotice(leg: index, connection: connection, isRough: true), due: LiveTripPlan.arriving(visits), now: now)
         }
     }
     private func set(_ id: String, _ notice: LiveNotice, due: Int, now: Int) {

@@ -8,7 +8,59 @@ import ArrivalGTFS
 import ArrivalLive
 import SwiftUI
 
-/// The iPhone app's card for a train or a trip, at a size for the Mac.
+/// A train at a station. The next one of its column stands out.
+struct TrainCard: View {
+    let arrival: Arrival
+    let train: Train
+    var isNext = false
+    var isSelected = false
+    @Environment(TransitService.self) private var service
+    @AppStorage(TimeSettings.key) private var showsClock = false
+    
+    /// Its line, and the time in the way it isn't shown at the end of the card.
+    private func details(doors: Bool) -> String {
+        let realtime = self.service.realtime
+        let departure = self.arrival.departure(with: realtime)
+        var details: [String] = []
+        if let line = ArrivalDataManager.shared.lineName(of: self.arrival) {
+            details.append("\(line.capitalized) line")
+        }
+        let other = TimeLabel.text(departure, now: self.service.now, showsClock: !self.showsClock)
+        if (other != TimeLabel.text(departure, now: self.service.now, showsClock: self.showsClock)) {
+            details.append(other)
+        }
+        if doors, let type = self.arrival.update(in: realtime)?.trainType, type != .unknown {
+            details.append(type == .threeDoor ? "3 doors" : "2 doors")
+        }
+        return details.joined(separator: ", ")
+    }
+    var body: some View {
+        let realtime = self.service.realtime
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(self.train.direction).font(self.isNext ? .title2.weight(.semibold) : .headline).lineLimit(1).help(self.train.direction)
+                HStack(spacing: 5) {
+                    ViewThatFits(in: .horizontal) {
+                        Text(self.details(doors: true))
+                        Text(self.details(doors: false))
+                    }.lineLimit(1)
+                    if (self.arrival.update(in: realtime) != nil) {
+                        LiveBadge()
+                    }
+                }.font(.callout).foregroundStyle(.secondary)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            TimeLabel(date: self.arrival.departure(with: realtime), delay: self.arrival.departureDelay(with: realtime), showsClock: self.showsClock, font: self.isNext ? .largeTitle.bold() : .title3.bold()).fixedSize().contentShape(Rectangle()).onTapGesture {
+                self.showsClock.toggle()
+            }.help(self.showsClock ? "Click to show minutes" : "Click to show clock times")
+        }.monospacedDigit().padding(.leading, 24).padding(.trailing, 16).padding(.vertical, self.isNext ? 16 : 9).foregroundStyle(Color("TextColor")).card(line: Color(bartColor: ArrivalDataManager.shared.lineColor(of: self.arrival))).overlay {
+            if (self.isSelected) {
+                ArrivalShape.card.strokeBorder(Color.accentColor, lineWidth: 3)
+            }
+        }.accessibilityElement(children: .combine).accessibilityLabel(TripExport(self.arrival, realtime: realtime, name: self.service.name).text).accessibilityValue(ArrivalDataManager.shared.lineName(of: self.arrival).map({ "\($0) line" }) ?? "")
+    }
+}
+
+/// A trip, like the iPhone app's card at a size for the Mac.
 struct TripCard: View {
     let arrival: Arrival
     var isSelected = false

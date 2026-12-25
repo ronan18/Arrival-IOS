@@ -101,6 +101,35 @@ final class ArrivalMacTests: XCTestCase {
         XCTAssertEqual(one.state.from, "EMBR")
         XCTAssertNil(one.state.to)
     }
+    func testColumnsByDirection() async throws {
+        let db = try await self.schedule().db
+        let service = TransitService(stations: db.stations.all), source = SlowSource()
+        let trains = try (0..<12).map({ try self.train(db, at: "EMBR", in: Double(40 - $0 * 3), skipping: $0 * 20) })
+        source.trains = ["EMBR": trains, "EMBRROCK": [try self.trip(db, on: .now + 24 * 60 * 60, after: "08:00:00")]]
+        let board = BoardModel(BoardState(from: "EMBR"), source: source, service: service)
+        XCTAssert(board.columns.isEmpty)
+        await board.load()
+        XCTAssertEqual(board.columns.map(\.title), ["Northbound", "Southbound"])
+        for column in board.columns {
+            XCTAssert(column.arrivals.allSatisfy({arrival in
+                guard case .train(let train) = arrival.type else {
+                    return false
+                }
+                return train.trainDirection == column.direction
+            }))
+            XCTAssertEqual(column.arrivals.map(\.id), board.shown.map(\.id).filter({ column.arrivals.map(\.id).contains($0) }), "Soonest first")
+        }
+        XCTAssertEqual(board.columns.flatMap(\.arrivals).count, board.shown.count, "No train is left out")
+        
+        // At the end of a line all trains go one way
+        source.trains["EMBR"] = board.columns[1].arrivals
+        await board.load()
+        XCTAssertEqual(board.columns.map(\.title), ["Southbound"])
+        
+        board.show(from: "EMBR", to: "ROCK", isRemembered: false)
+        await board.load()
+        XCTAssertEqual(board.columns.map(\.title), [nil])
+    }
     func testDropsLateAnswers() async throws {
         let db = try await self.schedule().db
         let service = TransitService(stations: db.stations.all), source = SlowSource()
